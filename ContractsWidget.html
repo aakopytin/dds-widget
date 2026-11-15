@@ -338,6 +338,8 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
   var adminBuhP=0, adminBuhF=0;
   var adminIntP=0, adminIntF=0;
   var adminOthP=0, adminOthF=0;
+  var officePByCat = {};  // план «Офиса» (Прочие + Бухгалтерия) по статьям: факт прошлых месяцев + план
+  function _offAdd(cn, v) { var k = cn || 'Без статьи'; officePByCat[k] = (officePByCat[k] || 0) + v; }
   var adminOthNames = {};  // названия категорий, попавших в «Админ · Прочие» (вкл. Бухгалтерию)
   var prochByPid = {};
   function getProchPP(pid) {
@@ -406,9 +408,9 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
         var cid4 = tx.category_id;
         if      (ADMIN_FOT_IDS[cid4])  { adminFotF  += expAmt; if (isPast) adminFotP  += expAmt; }
         else if (ADMIN_TRIP_IDS[cid4]) { adminTripF += expAmt; if (isPast) adminTripP += expAmt; }
-        else if (ADMIN_BUH_IDS[cid4])  { adminBuhF  += expAmt; if (isPast) adminBuhP  += expAmt; if (catName) adminOthNames[catName] = 1; }
+        else if (ADMIN_BUH_IDS[cid4])  { adminBuhF  += expAmt; if (isPast) { adminBuhP  += expAmt; _offAdd(catName, expAmt); } if (catName) adminOthNames[catName] = 1; }
         else if (ADMIN_INT_IDS[cid4])  { adminIntF  += expAmt; if (isPast) adminIntP  += expAmt; }
-        else                           { adminOthF  += expAmt; if (isPast) adminOthP  += expAmt; if (catName) adminOthNames[catName] = 1; }
+        else                           { adminOthF  += expAmt; if (isPast) { adminOthP  += expAmt; _offAdd(catName, expAmt); } if (catName) adminOthNames[catName] = 1; }
       }
       return;
     }
@@ -529,9 +531,9 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
         if (VAT_CAT_IDS[cid5]) return;  // НДС учитывается отдельно в НДС-разделе
         if      (ADMIN_FOT_IDS[cid5])  adminFotP  += val;
         else if (ADMIN_TRIP_IDS[cid5]) adminTripP += val;
-        else if (ADMIN_BUH_IDS[cid5])  { adminBuhP  += val; if (catName) adminOthNames[catName] = 1; }
+        else if (ADMIN_BUH_IDS[cid5])  { adminBuhP  += val; _offAdd(catName, val); if (catName) adminOthNames[catName] = 1; }
         else if (ADMIN_INT_IDS[cid5])  adminIntP  += val;
-        else                           { adminOthP  += val; if (catName) adminOthNames[catName] = 1; }
+        else                           { adminOthP  += val; _offAdd(catName, val); if (catName) adminOthNames[catName] = 1; }
       }
       return;
     }
@@ -585,6 +587,7 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
     adminF: adminFotF+adminTripF+adminBuhF+adminIntF+adminOthF,
     prochByPid: prochByPid,
     cdaByPid: cdaByPid,
+    officePByCat: officePByCat,
     adminOthNames: Object.keys(adminOthNames).sort(function(a, b) { return a.localeCompare(b, 'ru'); })
   };
 }
@@ -1027,7 +1030,7 @@ function buildTable(agg, txns, plans, catMap, endDate, plsItems, b1fc) {
     admin: {
       fotP: agg.adminFotP, fotF: agg.adminFotF,
       tripP: agg.adminTripP, tripF: agg.adminTripF,
-      officeP: agg.adminOthP + agg.adminBuhP, officeF: agg.adminOthF + agg.adminBuhF,
+      officeP: agg.adminOthP + agg.adminBuhP, officeF: agg.adminOthF + agg.adminBuhF, officeByCat: agg.officePByCat || {},
       creditP: kreditP_ + agg.adminIntP, creditF: kreditF_ + agg.adminIntF
     }
   };
@@ -2752,6 +2755,7 @@ function contractsKeyParams(C) {
   });
   var a = C.admin || {};
   P.admin = { 'ЗП + налоги': a.fotP || 0, 'Офис': a.officeP || 0, 'Кредит СС/ВСИП + %': a.creditP || 0, 'Командировки': a.tripP || 0 };
+  P.adminSub = { 'Офис': a.officeByCat || {} };   // разбивка статьи по категориям — для «основного вклада»
   P.admin['Итого административные расходы'] = (a.fotP || 0) + (a.officeP || 0) + (a.creditP || 0) + (a.tripP || 0);
   var T = C.chpTbl;
   if (T) {
@@ -2833,7 +2837,7 @@ function bigEvents(endDate) {
       var isCredit = /кредит/i.test(cn);
       var who = (row && row !== 'other') ? LOAN_SHORT[row] || row
               : (LOAN_CRM_NAMES[+t.crm_account_id] || (PROJ_NAME_MAP[+t.project_id] || ('проект ' + t.project_id)));
-      var k = (isCredit && !(row && row !== 'other') ? 'кредита ' : 'займа ') + who;
+      var k = (isCredit && !(row && row !== 'other') ? 'кредит ' : 'займ ') + who;
       var L = loans[k] || (loans[k] = { inc: 0, out: 0 });
       L.inc += inc; L.out += out;
       return;
@@ -2891,6 +2895,18 @@ function renderChanges(cur, prev, prevEnd, baseNote, chgLines, bigEv) {
     if (lOut.length) gB += '<li>Выплаты кредитов / займов: ' + lOut.join(', ') + '</li>';
     if (lIn.length) gB += '<li>Получение кредитов / займов: ' + lIn.join(', ') + '</li>';
   }
+  // Основная категория внутри статьи (напр. «Офис (Налоги)»): наибольшее изменение в ту же сторону
+  function _subTop(k, d0) {
+    var c = (cur.adminSub || {})[k], p = (prev.adminSub || {})[k];
+    if (!c || !p) return '';
+    var best = null, bd = 0, ks = {};
+    Object.keys(c).forEach(function (x) { ks[x] = 1; }); Object.keys(p).forEach(function (x) { ks[x] = 1; });
+    Object.keys(ks).forEach(function (x) {
+      var d = (c[x] || 0) - (p[x] || 0);
+      if (d * d0 > 0 && Math.abs(d) > Math.abs(bd)) { best = x; bd = d; }
+    });
+    return best ? ' (' + best + ')' : '';
+  }
   // ── Административные расходы: статьи + итог с основным источником изменения ──
   var AT = 'Итого административные расходы';
   Object.keys(cur.admin || {}).forEach(function (k) {
@@ -2907,7 +2923,7 @@ function renderChanges(cur, prev, prevEnd, baseNote, chgLines, bigEv) {
       if (d * dT > 0 && Math.abs(d) > Math.abs(topD)) { top = k; topD = d; }
     });
     g2 += '<li><b>' + AT + '</b> — ' + part('бюджет', ta, tb, true)
-      + (top ? '; основной вклад — ' + top + ' ' + sg(topD) + ' млн' : '') + '</li>';
+      + (top ? '; основной вклад — ' + top + _subTop(top, topD) + ' ' + sg(topD) + ' млн' : '') + '</li>';
   }
   // ── Расходы из чистой прибыли ──
   var ck = {};
