@@ -2260,9 +2260,10 @@ function calcB1Forecast(endDate) {
     var inc = parseFloat(tx.income)  || 0;
     var out = parseFloat(tx.outcome) || 0;
 
-    // Займы → factSk (все счета, без фильтра REAL_ACC — как в Бюджет1)
-    if (cn === 'Получение кредита' || cn === 'Получение займа') { if (inc > 0) factSkIn  += inc; return; }
-    if (cn === 'Выплата кредита'   || cn === 'Выплата займа')   { if (out > 0) factSkOut += out; return; }
+    // Займы → factSk: только счета остатка ДС (как в Бюджет1: ВСИП, 211/212, ТТ 18); счёт СМ (26) и пр. — не участвуют
+    var _ca = +tx.org_account_id, _cash = !!(VSIP_ACC_IDS[_ca] || TT_ACC_IDS[_ca] || _ca === 211 || _ca === 212);
+    if (cn === 'Получение кредита' || cn === 'Получение займа') { if (inc > 0 && _cash) factSkIn  += inc; return; }
+    if (cn === 'Выплата кредита'   || cn === 'Выплата займа')   { if (out > 0 && _cash) factSkOut += out; return; }
 
     // Остальные — только REAL_ACC
     if (!REAL_ACC[+tx.org_account_id]) return;
@@ -2433,6 +2434,7 @@ function calcChpTable(endDate) {
     var dt = tx.date || '';
     if (!dt || dt < START_DATE || dt > endDate) return;
     if (!REAL_ACC[+tx.org_account_id] || SKIP[+tx.category_id]) return;
+    if (+tx.org_account_id === 26) return;   // «Счет СМ (ТТ)» вне остатка ДС — как в Бюджет1, операции СМ не учитываются
     var inc = parseFloat(tx.income) || 0, out = parseFloat(tx.outcome) || 0;
     R[row].fact += inc - out;
     if (tx.plan_money_id) paidByPm[tx.plan_money_id] = (paidByPm[tx.plan_money_id] || 0) + inc + out;
