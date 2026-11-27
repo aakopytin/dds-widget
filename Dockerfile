@@ -5,6 +5,7 @@ WORKDIR /app
 # Зависимостей нет — копируем только код
 COPY package.json ./
 COPY api ./api
+COPY widgets ./widgets
 COPY server.js ./
 
 ENV NODE_ENV=production

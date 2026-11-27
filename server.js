@@ -14,11 +14,16 @@ const { URL } = require('url');
 
 const widget = require('./api/dds.js');
 const dataProxy = require('./api/data.js');
+const vatWidget = require('./widgets/vat.js');
 
 const ROUTES = {
   '/api/data': dataProxy,
   '/api/dds': widget,
   '/api/index': widget,
+  '/': widget,
+  '/dds': widget,
+  '/vat': vatWidget,
+  '/vat/': vatWidget,
 };
 
 function handlerFor(pathname) {
