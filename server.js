@@ -27,7 +27,17 @@ const ROUTES = {
 };
 
 function handlerFor(pathname) {
-  return ROUTES[pathname] || widget;
+  return ROUTES[pathname.toLowerCase()] || null;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// /VAT, /vat/, /vat// → /vat
+function normalize(pathname) {
+  const p = String(pathname || '/').toLowerCase().replace(/\/+$/, '');
+  return p === '' ? '/' : p;
 }
 
 // Приводим запрос/ответ к виду, который ожидает код Vercel-функций.
@@ -69,7 +79,18 @@ const server = http.createServer(async function (req, res) {
   }
 
   try {
-    await handlerFor(url.pathname)(req, res);
+    const path = normalize(url.pathname);
+    console.log('[dds] ' + req.method + ' ' + url.pathname + ' host=' + (req.headers['host'] || '-'));
+
+    const route = handlerFor(path);
+    if (!route) {
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end('<!doctype html><meta charset="utf-8"><h3>404 — такого виджета нет</h3><p>Запрошен путь: '
+        + escapeHtml(url.pathname) + '</p><p>Доступно: /dds, /vat, /api/data, /health</p>');
+    }
+
+    await route(req, res);
   } catch (err) {
     const message = String((err && err.message) || err);
     console.error('[dds] handler error:', message);

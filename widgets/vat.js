@@ -35,7 +35,7 @@ console.log('[DDS] POST | domain:', domain, '| account:', accountId, '| hasToken
 return res.status(200).send(html(domain, accountId, accessToken, vercelHost));
 }
 
-return res.status(200).send('<html><body style="font-family:sans-serif;padding:20px"><h3>&#x2713; ДДС виджет работает</h3></body></html>');
+return res.status(200).send('<html><body style="font-family:sans-serif;padding:20px"><h3>&#x2713; НДС виджет работает</h3></body></html>');
 }
 
 handler.config = { api: { bodyParser: false } };
@@ -52,7 +52,7 @@ return `<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ДДС</title>
+<title>НДС</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:13px;background:#f8f9fd;color:#111827;padding:4px 6px;overflow-x:hidden}
@@ -66,7 +66,7 @@ details table td{font-size:11px;color:#555;padding:2px 4px}
 <div id="filters" style="display:flex;gap:6px;align-items:center;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #e5e7eb">
 <select id="qs" style="font-size:12px;border:1px solid #d1d5db;border-radius:3px;padding:2px 6px;color:#374151;background:#fff;cursor:pointer"></select>
 </div>
-<div id="root" style="color:#9ca3af">ДДС — загрузка…</div>
+<div id="root" style="color:#9ca3af">НДС — загрузка…</div>
 <script>
 (function(){
 var DOMAIN="${esc(d)}";
@@ -840,7 +840,7 @@ function render(r,live){
 
   var st=live?'<span style="color:#16a34a">● live · '+r.cnt+' тр.</span>':'<span style="color:#9ca3af">данные на '+r.d1+'</span>';
   return'<div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #e5e7eb;">'
-    +'<div><div style="font-size:14px;font-weight:600">ДДС — '+r.label+'</div>'
+    +'<div><div style="font-size:14px;font-weight:600">НДС — '+r.label+'</div>'
     +'<div style="font-size:11px;color:#9ca3af;margin-top:1px">'+r.d0+' — '+r.d1+'</div></div>'
     +'<div style="display:flex;align-items:center;gap:5px;flex-shrink:0">'
     +'<span id="st" style="font-size:11px">'+st+'</span>'
