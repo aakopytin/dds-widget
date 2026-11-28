@@ -15,6 +15,7 @@ const { URL } = require('url');
 const widget = require('./api/dds.js');
 const dataProxy = require('./api/data.js');
 const vatWidget = require('./widgets/vat.js');
+const vatLegacy = require('./widgets/vat-legacy.js');
 
 const ROUTES = {
   '/api/data': dataProxy,
@@ -23,7 +24,7 @@ const ROUTES = {
   '/': widget,
   '/dds': widget,
   '/vat': vatWidget,
-  '/vat/': vatWidget,
+  '/vat-old': vatLegacy,
 };
 
 function handlerFor(pathname) {
