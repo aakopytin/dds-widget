@@ -1,0 +1,3214 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Сводный финансовый отчёт</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 11px;
+    background: #f8f9fd;
+    padding: 12px;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .title { font-size: 14px; font-weight: 700; color: #111827; }
+  .subtitle { font-size: 10px; color: #9ca3af; margin-left: 8px; }
+  .status-row { display: flex; gap: 6px; align-items: center; }
+  #status { font-size: 10.5px; color: #d97706; }
+  #refresh-btn {
+    background: none;
+    border: 1px solid #d1d5db;
+    color: #6b7280;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  #refresh-btn:hover { background: #f3f4f6; }
+  #content { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { white-space: nowrap; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div>
+    <span class="title">&#128202; Сводный финансовый отчёт</span>
+    <span class="subtitle">Все суммы в тысячах рублей</span>
+  </div>
+  <div class="status-row">
+    <span id="status">&#9679; инициализация...</span>
+    <input type="date" id="sel-date" style="font-size:11px;border:1px solid #d1d5db;border-radius:4px;padding:2px 6px;color:#374151;background:#fff;cursor:pointer" title="Дата отчёта">
+    <button id="refresh-btn" title="Обновить">&#8635;</button>
+  </div>
+</div>
+
+<div id="content">
+  <div style="padding:20px;text-align:center;color:#6b7280">&#8987; Загружаем данные...</div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // Банковские счета для расчёта остатков (org_account_id)
+  // ВСИП: 2-Альфа, 4-Совком, 5-РХСБ, 6-Сбер, 7-ВТБ, 8-Депозиты
+  // ТТ:   18-Альфа ТТ (ВСИП)
+  var VSIP_ACC_IDS = {2:1, 3:1, 4:1, 5:1, 6:1, 7:1, 8:1, 161:1, 166:1}; // 3=ИП и СС, 161=Прочие счета, 166=Альфа Т (ТБанк)
+  var TT_ACC_IDS   = {18:1};
+
+  // Справочники проектов
+  var PID_MAP = {
+    1:'Кемерово',
+    6:'Десногорск',
+    12:'Киров',
+    23:'Сыктывкар',
+    13:'Барнаул',
+    9:'Рузаевка',
+    3:'Ю-Сахалинск',
+    25:'Ю-Сахалинск',
+    7:'Иволгинск',
+    10:'Большое Болдино',
+    2:'Прочие/ Закрытые проекты',
+    18:'Центр. договор',
+    19:'Центр. договор',
+    29:'Центр. договор',
+    30:'Центр. договор',
+    31:'Центр. договор',
+    32:'Центр. договор',
+    33:'Голутвинский',
+    4:'Прочие',
+    22:'Прочие',
+    20:'Прочие',
+    17:'Прочие',
+    21:'Прочие',
+    35:'Прочие/ Закрытые проекты',
+    24:'Офис (ВСИП+ТТ)',
+    26:'Офис (ВСИП+ТТ)'
+  };
+
+  var PROJECTS = [
+    'Кемерово',
+    'Десногорск',
+    'Киров',
+    'Сыктывкар',
+    'Барнаул',
+    'Рузаевка',
+    'Ю-Сахалинск',
+    'Иволгинск',
+    'Большое Болдино',
+    'Голутвинский',
+    'Центр. договор',
+    'Прочие',
+    'Прочие/ Закрытые проекты',
+    'Офис (ВСИП+ТТ)'
+  ];
+
+  // Проекты ОХР для финансовой деятельности
+  var OXR_PIDS = {24:1, 26:1};
+
+  // Краткие имена всех проектов (кроме технических 24/26/27/28/35/36)
+  var PROJ_SHORT_NAMES = {
+    1:'Кемерово', 2:'Рассказово', 3:'Ю-Сахалинск', 4:'Омутнинск',
+    5:'Строитель', 6:'Десногорск', 7:'Иволгинск', 9:'Рузаевка',
+    10:'Большое Болдино', 11:'Новокуйбышевск', 12:'Киров', 13:'Барнаул',
+    14:'Тамбов', 15:'Одинцово', 16:'Покровское', 17:'Прочие РСХБ',
+    18:'Уни', 19:'Красногорское', 20:'Чечня', 21:'Сити', 22:'Гарпия',
+    23:'Сыктывкар', 29:'Первомайское', 30:'Угловское',
+    31:'Тогул', 32:'Менжинского', 33:'Голутвинский', 34:'Толбазы'
+  };
+  // Проекты с «ЦДА» в официальном названии
+  var PROJ_CDA_PIDS = {2:1, 4:1, 6:1, 7:1, 9:1, 10:1, 34:1};
+
+  // Динамически пересчитывает PID_MAP и PROJECTS на основе активных проектов
+  // (наличие транзакций в curYear или плана на curYear/curYear+1).
+  function rebuildProjMap(txns, planItems, curYear) {
+    var activePids = {};
+    txns.forEach(function(tx) {
+      var pid = parseInt(tx.project_id) || 0;
+      if (!PROJ_SHORT_NAMES[pid]) return;
+      var yr = parseInt((tx.date || '').slice(0, 4)) || 0;
+      if (yr === curYear) activePids[pid] = 1;
+    });
+    (planItems || []).forEach(function(item) {
+      var pid = parseInt(item.project_id) || 0;
+      if (!PROJ_SHORT_NAMES[pid]) return;
+      var yr = parseInt((item.plan_paid_date || '').slice(0, 4)) || 0;
+      if (yr === curYear || yr === curYear + 1) activePids[pid] = 1;
+    });
+
+    var newPidMap = {24:'Офис (ВСИП+ТТ)', 26:'Офис (ВСИП+ТТ)', 35:'Внепроектные расходы'};
+    var projSet   = {};  // name → sort key
+
+    Object.keys(PROJ_SHORT_NAMES).forEach(function(pidStr) {
+      var pid  = parseInt(pidStr);
+      var name = PROJ_SHORT_NAMES[pid];
+      if (activePids[pid]) {
+        newPidMap[pid] = name;
+        projSet[name]  = name;
+      } else {
+        var grp = PROJ_CDA_PIDS[pid] ? 'Прочие проекты ЦДА' : 'Прочие проекты ИКП';
+        newPidMap[pid] = grp;
+        projSet[grp]   = grp;
+      }
+    });
+
+    // Build PROJECTS: alphabetically sorted active + grouped; Office and EP last
+    var newProjects = Object.keys(projSet)
+      .filter(function(p) { return p !== 'Офис (ВСИП+ТТ)' && p !== 'Внепроектные расходы'; })
+      .sort(function(a, b) { return a.localeCompare(b, 'ru'); });
+    newProjects.push('Офис (ВСИП+ТТ)');
+    newProjects.push('Внепроектные расходы');
+
+    PID_MAP  = newPidMap;
+    PROJECTS = newProjects;
+  }
+
+  // Категории, исключаемые из секций ДОХОДЫ/РАСХОДЫ
+  var SKIP = {
+    'Перевод между счетами (поступление)': 1,
+    'Перевод между счетами (списание)': 1,
+    'Получение кредита': 1,
+    'Выплата кредита': 1,
+    'Получение займа': 1,
+    'Выплата займа': 1,
+    'Проценты к уплате': 1
+  };
+
+  // Типы займов/кредитов — идут в финансовую деятельность, не в доходы/расходы
+  var LOAN_CATS = {
+    'Получение займа': 1,
+    'Выплата займа': 1,
+    'Получение кредита': 1,
+    'Выплата кредита': 1
+  };
+
+  var INC_TYPES = {
+    'Оказание услуг': 1,
+    'Возврат ДС. за заказы': 1,
+    'Проценты к получению': 1,
+    'Прочий доход': 1,
+    'Возврат депозита': 1   // ВБ-доходы: учитываются в iCur → корректно снижают _incOst
+  };
+
+  // Категории расходов с нулевой ставкой НДС (для планового расчёта)
+  var ZERO_RATE_CATS = {
+    'Зарплата': 1, 'Налоги с зарплаты': 1, 'Командировки': 1,
+    'Страхование': 1, 'Расходы на услуги банков': 1, 'Банковские услуги': 1,
+    'Налоги и взносы': 1, 'Налоги - НДС': 1, 'Налог - НДС': 1,
+    'Проценты к уплате': 1, 'Прочее': 1
+  };
+
+  function getPlanExpVatRate(catName) {
+    if (!catName) return 22 / 122;
+    if (LOAN_CATS[catName] || SKIP[catName]) return 0;
+    if (ZERO_RATE_CATS[catName]) return 0;
+    return 22 / 122;
+  }
+
+  // Классифицирует название категории в тип для расчёта эффективной ставки НДС.
+  // Возвращает null — категория исключается из расчёта (переводы, займы).
+  // Возвращает 'zero' — НДС всегда 0%.
+  // Возвращает строку типа — для подстановки эффективной ставки из фактических PLS.
+  function getExpCatType(catName) {
+    if (!catName) return 'proj_other';
+    if (LOAN_CATS[catName]) return null;
+    if (catName === 'Перевод между счетами (поступление)' ||
+        catName === 'Перевод между счетами (списание)') return null;
+    if (ZERO_RATE_CATS[catName]) return 'zero';
+    var l = catName.toLowerCase();
+    if (l.indexOf('без ндс') >= 0) return 'zero';
+    if (/^смр/.test(l))      return 'smr';
+    if (/^материал/.test(l)) return 'mat';
+    if (l === 'проектирование-изыскание' || l.indexOf('изыскан') >= 0 ||
+        l === 'составление исполнительной документации' ||
+        l === 'услуги по сертификации' || l === 'тесты и испытания') return 'design';
+    if (l.indexOf('банковские гарантии') >= 0) return 'bg';
+    if (l.indexOf('аренд') >= 0) return 'ar';
+    if (l.indexOf('лизинг') >= 0) return 'lz';
+    if (l.indexOf('бухгалтер') >= 0) return 'buh';
+    if (l.indexOf('возврат') >= 0) return 'ret';
+    return 'proj_other';
+  }
+
+  // Классификация в 4 бакета: mat / smr / smrZ (любые «без НДС») / other — для новой НДС-таблицы.
+  function expSubType(catName) {
+    var l = (catName || '').toLowerCase();
+    // Любая категория «без НДС» → нулевая ставка (smrZ), независимо от типа (СМР, материалы и пр.)
+    if (l.indexOf('без ндс') >= 0) return 'smrZ';
+    var t = getExpCatType(catName);
+    if (t === 'mat') return 'mat';
+    if (t === 'smr') return 'smr';
+    if (t === 'zero') return 'smrZ';  // страховочная ветка для остальных нулевых категорий
+    return 'other';
+  }
+
+  // Ставки по умолчанию — применяются если нет фактических PLS-данных для данного типа
+  var DEFAULT_EFF_RATES = {
+    smr: 0, mat: 0, design: 0, bg: 0,
+    ar: 0, lz: 0, buh: 0, proj_other: 0, zero: 0
+  };
+
+  function isIncome(t) { return !!INC_TYPES[t]; }
+
+  function isExpense(t, proj) {
+    if (proj === 'Офис (ВСИП+ТТ)') {
+      // Для офисных проектов: всё кроме переводов, кредитов и займов (они — финансовая деятельность)
+      return t !== 'Перевод между счетами (поступление)'
+          && t !== 'Перевод между счетами (списание)'
+          && t !== 'Получение кредита'
+          && t !== 'Выплата кредита'
+          && t !== 'Получение займа'
+          && t !== 'Выплата займа';
+    }
+    if (SKIP[t]) return false;
+    var l = t.toLowerCase();
+    // Для Прочих и Прочих/Закрытых: все расходные транзакции в себестоимость
+    // (plan_money уже включает ВСЕ type=40 без фильтра по категории)
+    if (proj === 'Прочие' || proj === 'Прочие/ Закрытые проекты'
+        || proj === 'Прочие проекты ЦДА' || proj === 'Прочие проекты ИКП') return true;
+    // Внепроектные расходы: всё кроме финансовых операций (они уже в fin.skIn/skOut/int)
+    if (proj === 'Внепроектные расходы') {
+      return t !== 'Перевод между счетами (поступление)'
+          && t !== 'Перевод между счетами (списание)'
+          && t !== 'Получение кредита'
+          && t !== 'Выплата кредита'
+          && t !== 'Получение займа'
+          && t !== 'Выплата займа'
+          && t !== 'Проценты к уплате';
+    }
+    // Для всех остальных проектов — учитывать все расходы
+    // (переводы и займы уже отфильтрованы SKIP и предыдущими условиями)
+    return true;
+  }
+
+  var MS = ['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'];
+
+  var OFF_SUBCATS = [
+    {code:'zp',  label:'Зарплата'},
+    {code:'nzp', label:'Налоги с зарплаты'},
+    {code:'km',  label:'Командировочные'},
+    {code:'bk',  label:'Банковские комиссии'},
+    {code:'lz',  label:'Лизинг'},
+    {code:'ar',  label:'Аренда'},
+    {code:'buh', label:'Бухгалтерия'},
+    {code:'ntax',label:'Налоги (НДС, Прибыль)'},
+    {code:'pct', label:'Проценты к уплате'},
+    {code:'bg',  label:'Банковские гарантии'},
+    {code:'ret', label:'Возвраты клиентам'},
+    {code:'po',  label:'Прочие офисные'}
+  ];
+
+  // Статьи Внепроектных расходов
+  var EP_SUBCATS = [
+    {code:'mat', label:'Материалы'},
+    {code:'smr', label:'Подрядчики (СМР)'},
+    {code:'div', label:'Дивиденды'},
+    {code:'ret', label:'Возвраты'},
+    {code:'po',  label:'Прочие'}
+  ];
+  function epSubcat(name) {
+    var l = (name || '').toLowerCase();
+    if (l.indexOf('материал') === 0 || l.indexOf('оборудован') >= 0) return 'mat';
+    if (l.indexOf('смр') === 0 || l.indexOf('подряд') >= 0
+        || l.indexOf('проектирован') >= 0 || l.indexOf('изыскан') >= 0
+        || l.indexOf('сертификац') >= 0 || l.indexOf('испытан') >= 0
+        || l.indexOf('исполнительн') >= 0 || l.indexOf('мобилизац') >= 0) return 'smr';
+    if (l.indexOf('дивиденд') >= 0) return 'div';
+    if (l.indexOf('возврат') >= 0) return 'ret';
+    return 'po';
+  }
+  function newEpBrk() {
+    var r = {};
+    EP_SUBCATS.forEach(function(s) { r[s.code] = {f25:0, f26:0, fCur:0}; });
+    return r;
+  }
+
+  function offSubcat(name) {
+    var l = name.toLowerCase();
+    // "Налоги с зарплаты" содержит 'зарплат' — проверяем раньше, чем общий zp
+    if (l.indexOf('налог') >= 0 && (l.indexOf('зарплат') >= 0 || l.indexOf('фот') >= 0)) return 'nzp';
+    if (l.indexOf('зарплат') >= 0 || l.indexOf('фот') >= 0 || l.indexOf('оплата труда') >= 0) return 'zp';
+    if (l.indexOf('командир') >= 0) return 'km';
+    if (l.indexOf('гарант') >= 0) return 'bg';
+    if (l.indexOf('лизинг') >= 0) return 'lz';
+    if (l.indexOf('аренд') >= 0) return 'ar';
+    if (l.indexOf('бухгалтер') >= 0 || l.indexOf('аудит') >= 0) return 'buh';
+    if (l.indexOf('налог') >= 0 || l.indexOf('взнос') >= 0 || l.indexOf('страхов') >= 0
+        || l.indexOf('усн') >= 0 || l.indexOf('ндс') >= 0 || l.indexOf('ифнс') >= 0
+        || l.indexOf('пенсионн') >= 0 || l.indexOf('пфр') >= 0 || l.indexOf('фсс') >= 0
+        || l.indexOf('ффомс') >= 0) return 'ntax';
+    if (l.indexOf('процент') >= 0) return 'pct';
+    if (l.indexOf('банков') >= 0 || l.indexOf('комисс') >= 0) return 'bk';
+    if (l.indexOf('возврат') >= 0) return 'ret';
+    return 'po';
+  }
+
+  function newOffBrk() {
+    var r = {};
+    OFF_SUBCATS.forEach(function(s) { r[s.code] = {f25:0, f26:0, fCur:0}; });
+    return r;
+  }
+
+  function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+
+  // Форматирование
+  function fmtK(v, bold, neg_red) {
+    if (!v) return '<span style="color:#ccc">—</span>';
+    var absV = Math.abs(v) / 1000;
+    var parts = absV.toFixed(1).split('.');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    var s = parts.join('.');
+    var isNeg = v < 0;
+    var wrapped = isNeg ? '(' + s + ')' : s;
+    if (neg_red && isNeg) {
+      return bold
+        ? '<strong style="color:#dc2626">' + wrapped + '</strong>'
+        : '<span style="color:#dc2626">' + wrapped + '</span>';
+    }
+    return bold ? '<strong>' + wrapped + '</strong>' : wrapped;
+  }
+
+  function fmtBal(v, bold) {
+    if (!v && v !== 0) return '<span style="color:#ccc">—</span>';
+    var absV = Math.abs(v) / 1000;
+    var parts = absV.toFixed(1).split('.');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    var s = parts.join('.');
+    var isNeg = v < 0;
+    var wrapped = isNeg ? '(' + s + ')' : s;
+    var col = isNeg ? '#dc2626' : '#059669';
+    return bold
+      ? '<strong style="color:' + col + '">' + wrapped + '</strong>'
+      : '<span style="color:' + col + '">' + wrapped + '</span>';
+  }
+
+  // API через серверный прокси /api/data
+  // Загрузка сущности «пачками»: сервер /api/data?chunk=N сам собирает до 15 страниц Аспро (1500 записей)
+  // за один запрос — около 10 запросов на загрузку вместо ~100. При ошибке сервера (502/504) пачка
+  // запрашивается повторно (до 2 повторов). Ответы кешируются CDN Vercel на 2 минуты.
+  function fetchAll(entity, extra) {
+    var all = [], chunk = 0;
+    function getChunk(attempt) {
+      var p = new URLSearchParams();
+      p.append('entity', entity);
+      p.append('chunk', String(chunk));
+      if (extra) Object.keys(extra).forEach(function(k) { p.append(k, extra[k]); });
+      return fetch('/api/data?' + p.toString())
+        .then(function(r) {
+          if (r.status >= 500 && attempt < 2) {
+            return new Promise(function(res) { setTimeout(res, 1500); }).then(function() { return getChunk(attempt + 1); });
+          }
+          if (!r.ok) throw new Error(entity + ' HTTP ' + r.status);
+          return r.json();
+        });
+    }
+    function next() {
+      return getChunk(0).then(function(d) {
+        if (d.error) throw new Error(entity + ': ' + JSON.stringify(d.error));
+        var items = (d.response && d.response.items) || [];
+        all = all.concat(items);
+        var total = (d.response && d.response.total) || 0;
+        if (all.length >= total || items.length === 0) return all;
+        chunk++;
+        return next();
+      });
+    }
+    return next();
+  }
+
+  function fetchCategories() {
+    return fetchAll('categories').then(function(items) {
+      var map = {};
+      items.forEach(function(c) { map[c.id] = c.name || ''; });
+      return map;
+    });
+  }
+
+  // Строки изменений бюджета (в проекте, на счёте Бюджетный лимит), знак — в названии:
+  //   «Перенос+ ММ.ГГГГ: …» / «КБ+ ММ.ГГГГ: …» — увеличение бюджета статьи (сумма как есть);
+  //   «Перенос− ММ.ГГГГ: …» / «КБ− ММ.ГГГГ: …» (минус или дефис) — уменьшение: сумма берётся со знаком «−».
+  //   Без знака — как «+». Аспро не позволяет занести плановый расход с минусом, поэтому знак задаётся названием.
+  var BUDGET_CHG_RE = /^\s*(перенос|кб)\s*([+\-\u2212\u2013]?)\s*\d{1,2}\.\d{4}/i;
+  function budgetChgSign(i) {
+    var m = BUDGET_CHG_RE.exec(i.name || '');
+    if (!m) return 0;
+    return (m[2] && m[2] !== '+') ? -1 : 1;
+  }
+  // Плановый платёж займа/кредита → его категория. Транзакция, привязанная к такому плановому платежу,
+  // учитывается по категории планового платежа (погашение основного долга), даже если в самой транзакции
+  // стоит другая категория (например, «Проценты к уплате»).
+  var _pmLoanCat = {};
+  function txCatName(tx, catMap) {
+    var n = catMap[tx.category_id] || '';
+    var pc = tx.plan_money_id && _pmLoanCat[tx.plan_money_id];
+    return (pc && !LOAN_CATS[n]) ? (catMap[pc] || n) : n;
+  }
+  function fetchPlanMoney(curYear) {
+    return fetchAll('plan_money').then(function(items) {
+      return items.filter(function(i) {
+        if (!i.plan_paid_date) return false;
+        if (budgetChgSign(i) < 0) i.total = -Math.abs(parseFloat(i.total) || 0);   // «Перенос−»/«КБ−» — уменьшение
+        var iy = parseInt(i.plan_paid_date.substring(0, 4));
+        // Включаем curYear-1, чтобы plan_paid_date прошлого года (Анадырь, Рассказово и т.п.)
+        // попали в pmDateMap и корректно исключились из текущего квартала (period-attribution).
+        return iy >= curYear - 1;  // org_account_id фильтруется в Step 5
+      });
+    });
+  }
+
+  // Загрузка PLS-записей (НДС) за curYear и год до.
+  // Запрос 1: без фильтра → 3157/3158 (исходящий/входящий НДС per-transaction).
+  // Запрос 2: filter 3144 — точно по образцу nds.html (fetchAllPls).
+  var _pls3144err = null;
+
+  function fetchPls3144(curYear) {
+    // Отдельный прокси /api/pls3144 — минует entity/ALLOWED логику /api/data
+    var prevYear = curYear - 1;
+    var now = new Date();
+    var todayStr = now.getFullYear() + '-'
+      + String(now.getMonth() + 1).padStart(2, '0') + '-'
+      + String(now.getDate()).padStart(2, '0');
+    var all = [], page = 1;
+    function next() {
+      return fetch('/api/pls3144?page=' + page)
+        .then(function(r) {
+          var status = r.status;
+          return r.json().then(function(d) {
+            if (status >= 400) {
+              var why = d && d.error ? JSON.stringify(d.error).slice(0, 60) : ('HTTP ' + status);
+              throw new Error('3144: ' + why);
+            }
+            if (d.error) throw new Error('3144: ' + JSON.stringify(d.error).slice(0, 60));
+            var items = (d.response && d.response.items) || [];
+            all = all.concat(items);
+            var total = (d.response && d.response.total) || 0;
+            if (all.length >= total || items.length < 100) return all;
+            page++;
+            return next();
+          });
+        });
+    }
+    return next();
+  }
+
+  function fetchPls(curYear) {
+    _pls3144err = null;
+    var prevYear = curYear - 1;
+    // req1 может вернуть 400 "entity not allowed" — подавляем ошибку
+    // Один и тот же список transaction_pls (эндпоинт /api/pls3144 отдавал его же целиком, без фильтра) —
+    // загружается один раз и используется для обеих веток.
+    var plsAll = fetchAll('transaction_pls');
+    var req1 = plsAll.catch(function() { return []; });
+    var req2 = plsAll.catch(function(e) {
+      _pls3144err = (e && e.message) ? e.message.slice(0, 80) : 'ошибка req2';
+      console.warn('[fetchPls] req2 failed:', _pls3144err);
+      return [];
+    });
+    return Promise.all([req1, req2]).then(function(res) {
+      // req2 (pls3144) — полный список cat=3144, включая записи ВБ-позиций (plan_money_id)
+      // которые могут отсутствовать в req1 (transaction_pls — только привязанные к транзакциям).
+      // Используем req2 для 3144 (более полный), req1 — для 3147/1000.
+      // Если req2 пустой (ошибка эндпоинта) — откатываемся на req1 целиком.
+      var from3144   = res[1];  // pls3144 endpoint: все записи cat=3144
+      var fromEntity = res[0];  // transaction_pls: 3147, 1000 (и 3144 но неполный)
+      var combined;
+      if (from3144.length > 0) {
+        // 3144 — из полного endpoint (фильтруем только 3144, т.к. сервер возвращает все категории);
+        // остальные (3147, 1000) — из entity, чтобы не задваивать.
+        var only3144 = from3144.filter(function(i) { return i.category_id === 3144; });
+        var other = fromEntity.filter(function(i) { return i.category_id !== 3144; });
+        combined = only3144.concat(other);
+      } else {
+        combined = fromEntity;
+      }
+      return combined.filter(function(i) {
+        if (!i.date) return false;
+        var iy = parseInt(i.date.substring(0, 4));
+        return (iy === curYear || iy === prevYear)
+            && (i.category_id === 3144 || i.category_id === 3147 || i.category_id === 1000);
+      });
+    });
+  }
+
+  // Расчёт фактического НДС из PLS-записей
+  // category 3158 (OUTPUT_VAT): income → НДС с поступлений
+  // category 3157 (INPUT_VAT): outcome → НДС с выплат
+  function calcVat(plsItems, curYear, curMonth) {
+    var v = {in_25:0, in_26:0, in_cur:0, out_25:0, out_26:0, out_cur:0};
+    plsItems.forEach(function(p) {
+      var yr   = parseInt(p.date.slice(0, 4));
+      var mo   = parseInt(p.date.slice(5, 7));
+      var prev = (yr === curYear - 1);
+      var cur  = (yr === curYear && mo === curMonth);
+      if (p.category_id === 3158) {
+        var a = parseFloat(p.income) || 0;
+        if (prev) v.in_25 += a;
+        else if (yr === curYear) { v.in_26 += a; if (cur) v.in_cur += a; }
+      } else if (p.category_id === 3157) {
+        var b = parseFloat(p.outcome) || 0;
+        if (prev) v.out_25 += b;
+        else if (yr === curYear) { v.out_26 += b; if (cur) v.out_cur += b; }
+      }
+    });
+    return v;
+  }
+
+  // Расчёт факта + остатки + финансовая деятельность
+  function calcFact(txns, catMap, curYear, curMonth, today, bankAccounts) {
+    var jan1  = curYear + '-01-01';
+
+    var acc = {};
+    PROJECTS.forEach(function(p) {
+      acc[p] = { i25:0, e25:0, i26:0, e26:0, iCur:0, eCur:0,
+                 eCurByType:{mat:0,smr:0,smrZ:0,other:0}, eCurRet:0 };
+    });
+
+    // Финансовая деятельность (только проекты 24 и 26)
+    var fin = {
+      skIn:  { f25:0, f26:0, fCur:0 },   // Получение займов
+      skOut: { f25:0, f26:0, fCur:0 },   // Выдача займов
+      int:   { f25:0, f26:0, fCur:0 },   // Процентные расходы (не-офис; офисные % — в offBrk.pct)
+      trIn:  { f25:0, f26:0, fCur:0 },   // Переводы поступление
+      trOut: { f25:0, f26:0, fCur:0 }    // Переводы списание
+    };
+    var offBrk = newOffBrk();
+    var epBrk  = newEpBrk();   // разбивка Внепроектных расходов
+
+    // Остатки по банковским счетам
+    var vSt = 0, tSt = 0, vEnd = 0, tEnd = 0;
+    var VSIP_OTH_ACC = {211:1, 212:1}; // компания «ВСИП Прочие» (org_id=4): 211=ВСИП СС, 212=ВСИП ИП
+    var voSt = 0, voEnd = 0;           // остатки ВСИП Прочие (входят и в vSt/vEnd → в ИТОГО и остаток ДС)
+
+    txns.forEach(function(tx) {
+      var dt     = tx.date || '';
+      var incAmt = parseFloat(tx.income)  || 0;
+      var expAmt = parseFloat(tx.outcome) || 0;
+
+      // Остатки по всем транзакциям банковских счетов
+      var aid = tx.org_account_id;
+      if (VSIP_ACC_IDS[aid] || VSIP_OTH_ACC[+aid]) {
+        if (dt < jan1)   vSt  += incAmt - expAmt;
+        if (dt <= today) vEnd += incAmt - expAmt;
+        if (VSIP_OTH_ACC[+aid]) {
+          if (dt < jan1)   voSt  += incAmt - expAmt;
+          if (dt <= today) voEnd += incAmt - expAmt;
+        }
+      }
+      if (TT_ACC_IDS[aid]) {
+        if (dt < jan1)   tSt  += incAmt - expAmt;
+        if (dt <= today) tEnd += incAmt - expAmt;
+      }
+
+      // Только текущий и прошлый год для факта
+      var yr = parseInt(dt.slice(0, 4)) || 0;
+      var mo = parseInt(dt.slice(5, 7)) || 0;
+      if (yr !== curYear && yr !== curYear - 1) return;
+
+      var typeName = txCatName(tx, catMap);
+
+      var isPrev = (yr === curYear - 1);
+      var isCur  = (yr === curYear && mo === curMonth);
+      var fKey   = isPrev ? 'f25' : 'f26';
+
+      // Для текущего года: только транзакции до выбранной даты включительно
+      if (!isPrev && dt > today) return;
+
+      // Займы/кредиты — по всем проектам, но только по счетам, входящим в остаток ДС
+      // (ВСИП, «ВСИП Прочие» 211/212, ТТ 18). Счета вне остатка (напр. 26 «Счет СМ») не участвуют —
+      // иначе выплата займа без денег в остатке даёт «перерасход» займов и ложный рост резерва.
+      var _cashAcc = !!(VSIP_ACC_IDS[aid] || VSIP_OTH_ACC[+aid] || TT_ACC_IDS[aid]);
+      if (_cashAcc && (typeName === 'Получение кредита' || typeName === 'Получение займа') && incAmt > 0) {
+        fin.skIn[fKey]  += incAmt; if (isCur) fin.skIn.fCur  += incAmt;
+      }
+      if (_cashAcc && (typeName === 'Выплата кредита' || typeName === 'Выплата займа') && expAmt > 0) {
+        fin.skOut[fKey] += expAmt; if (isCur) fin.skOut.fCur += expAmt;
+      }
+      // Процентные расходы не-офисных проектов → fin.int (офисные % уже идут в offBrk.pct)
+      if (typeName === 'Проценты к уплате' && expAmt > 0 && !OXR_PIDS[tx.project_id]) {
+        fin.int[fKey] += expAmt; if (isCur) fin.int.fCur += expAmt;
+      }
+
+      var proj = PID_MAP[tx.project_id];
+      if (!proj) return;
+
+      // Финансовая деятельность (переводы и офисная разбивка) — только проекты 24 и 26
+      if (OXR_PIDS[tx.project_id]) {
+        // Проценты к уплате офисных проектов идут в offBrk.pct, не в fin.int
+        if (typeName === 'Перевод между счетами (поступление)' && incAmt > 0) {
+          fin.trIn[fKey]  += incAmt; if (isCur) fin.trIn.fCur  += incAmt;
+        }
+        if (typeName === 'Перевод между счетами (списание)' && expAmt > 0) {
+          fin.trOut[fKey] += expAmt; if (isCur) fin.trOut.fCur += expAmt;
+        }
+        // Разбивка офисных расходов по подкатегориям
+        if (expAmt && isExpense(typeName, 'Офис (ВСИП+ТТ)')) {
+          var sub = offSubcat(typeName);
+          var brk = offBrk[sub];
+          if (isPrev) { brk.f25 += expAmt; }
+          else { brk.f26 += expAmt; if (isCur) brk.fCur += expAmt; }
+        }
+      }
+
+      // Внепроектные расходы (project 35) — разбивка по подкатегориям
+      if (tx.project_id === 35 && expAmt && isExpense(typeName, 'Внепроектные расходы')) {
+        var sub35 = epSubcat(typeName);
+        var brk35 = epBrk[sub35];
+        if (isPrev) { brk35.f25 += expAmt; }
+        else { brk35.f26 += expAmt; if (isCur) brk35.fCur += expAmt; }
+      }
+
+      // Доходы и расходы по проектам
+      var a = acc[proj];
+      if (incAmt > 0 && isIncome(typeName)) {
+        if (isPrev) { a.i25 += incAmt; }
+        else { a.i26 += incAmt; if (isCur) a.iCur += incAmt; }
+      }
+      if (expAmt && isExpense(typeName, proj)) {
+        if (isPrev) { a.e25 += expAmt; }
+        else {
+          a.e26 += expAmt;
+          if (isCur) {
+            a.eCur += expAmt;
+            var _st = expSubType(typeName);
+            a.eCurByType[_st] = (a.eCurByType[_st] || 0) + expAmt;
+            if (getExpCatType(typeName) === 'ret') a.eCurRet += expAmt;   // возвраты покупателям
+          }
+        }
+      }
+    });
+
+    // Начальный остаток (fixed_balance из bank_account — не транзакция)
+    if (bankAccounts) {
+      bankAccounts.forEach(function(ba) {
+        var fb  = parseFloat(ba.fixed_balance) || 0;
+        var fbd = ba.fixed_balance_date || '';
+        if (!fb || !fbd) return;
+        var baid = +ba.id;
+        if (VSIP_ACC_IDS[baid] || VSIP_OTH_ACC[baid]) {
+          if (fbd < jan1)    vSt  += fb;
+          if (fbd <= today)  vEnd += fb;
+          if (VSIP_OTH_ACC[baid]) {
+            if (fbd < jan1)    voSt  += fb;
+            if (fbd <= today)  voEnd += fb;
+          }
+        }
+        if (TT_ACC_IDS[baid]) {
+          if (fbd < jan1)    tSt  += fb;
+          if (fbd <= today)  tEnd += fb;
+        }
+      });
+    }
+
+    return { acc:acc, fin:fin, offBrk:offBrk, epBrk:epBrk, vSt:vSt, tSt:tSt, vEnd:vEnd, tEnd:tEnd, voSt:voSt, voEnd:voEnd };
+  }
+
+  // Расчёт плана
+  function calcPlan(planItems, curYear, curMonth, nextMonths, catMap) {
+    var pm = {};
+    PROJECTS.forEach(function(p) {
+      pm[p] = { bi_plan:0, be_plan:0, hI:0, hE:0,
+                bi_eb:0, be_eb:0, hI_eb:0, hE_eb:0,
+                plan_i:[0,0,0,0,0,0], plan_e:[0,0,0,0,0,0],
+                bePlanByType:{mat:0,smr:0,smrZ:0,other:0},
+                beEbByType:{mat:0,smr:0,smrZ:0,other:0}, beRet:0, beEbRet:0 };
+    });
+    var offBrkPlan = {};
+    OFF_SUBCATS.forEach(function(s) {
+      offBrkPlan[s.code] = {be_plan:0, bi_plan:0, bi_hE:0, hE:0, hE_eb:0, be_eb:0, plan_e:[0,0,0,0,0,0]};
+    });
+    var epBrkPlan = {};
+    EP_SUBCATS.forEach(function(s) {
+      epBrkPlan[s.code] = {be_plan:0, hE:0, be_eb:0, hE_eb:0, plan_e:[0,0,0,0,0,0]};
+    });
+    // Плановые поступления/выплаты займов → финансовая деятельность
+    var finPlan = {
+      skIn:  {hI:0, plan:[0,0,0,0,0,0], hEb:0, eb:0},   // hEb/eb — внебюджетный лимит (тек. месяц / тек.+будущие)
+      skOut: {hE:0, plan:[0,0,0,0,0,0], hEb:0, eb:0}
+    };
+
+    planItems.forEach(function(item) {
+      if (item.org_account_id !== 36) return;  // только ВСИП Бюджетный лимит
+      var proj = PID_MAP[item.project_id];
+      if (!proj) return;
+      var iy  = parseInt(item.plan_paid_date.substring(0, 4));
+      var im  = parseInt(item.plan_paid_date.substring(5, 7));
+      var val = item.total || 0;
+      var isI = (item.type === 30), isE = (item.type === 40);
+      var catName = (catMap && catMap[item.category_id]) || '';
+
+      // Займы/кредиты в офисных и внепроектных проектах → финансовая деятельность, не в pm
+      if (OXR_PIDS[item.project_id] || item.project_id === 35) {
+        if (LOAN_CATS[catName]) {
+          if (iy === curYear && im === curMonth) {
+            if (isI) finPlan.skIn.hI  += val;
+            if (isE) finPlan.skOut.hE += val;
+          }
+          nextMonths.forEach(function(nm, idx) {
+            var nmYM = nm.year * 100 + nm.month, itemYM = iy * 100 + im;
+            var match = idx < 5 ? (iy === nm.year && im === nm.month) : (itemYM >= nmYM);
+            if (match) {
+              if (isI) finPlan.skIn.plan[idx]  += val;
+              if (isE) finPlan.skOut.plan[idx] += val;
+            }
+          });
+          return; // не попадает в pm и offBrkPlan
+        }
+      }
+
+      // Операционные статьи — как прежде
+      var d = pm[proj];
+      if (iy > curYear || (iy === curYear && im >= curMonth)) {
+        if (isI) d.bi_plan += val;
+        if (isE) {
+          d.be_plan += val;
+          var _stp = expSubType(catName);
+          d.bePlanByType[_stp] = (d.bePlanByType[_stp] || 0) + val;
+          if (getExpCatType(catName) === 'ret') d.beRet += val;   // возвраты покупателям
+        }
+      }
+      if (iy === curYear && im === curMonth) {
+        if (isI) d.hI += val;
+        if (isE) d.hE += val;
+      }
+      nextMonths.forEach(function(nm, idx) {
+        // Последний столбец (idx=5) накапливает все месяцы начиная с 6-го
+        var nmYM   = nm.year * 100 + nm.month;
+        var itemYM = iy * 100 + im;
+        var match  = idx < 5 ? (iy === nm.year && im === nm.month) : (itemYM >= nmYM);
+        if (match) {
+          if (isI) d.plan_i[idx] += val;
+          if (isE) d.plan_e[idx] += val;
+        }
+      });
+      // Разбивка плана по подкатегориям для офисных проектов
+      if (OXR_PIDS[item.project_id] && isE) {
+        var sub = offSubcat(catName || (catMap && catMap[item.category_id]) || '');
+        var obp = offBrkPlan[sub];
+        if (iy > curYear || (iy === curYear && im >= curMonth)) obp.be_plan += val;
+        if (iy === curYear && im === curMonth) obp.hE += val;
+        nextMonths.forEach(function(nm, idx) {
+          var nmYM   = nm.year * 100 + nm.month;
+          var itemYM = iy * 100 + im;
+          var match  = idx < 5 ? (iy === nm.year && im === nm.month) : (itemYM >= nmYM);
+          if (match) obp.plan_e[idx] += val;
+        });
+      }
+      // Плановые поступления по НДС (ntax) переносим из доходов в расходы офиса со знаком минус
+      if (OXR_PIDS[item.project_id] && isI) {
+        var subI = offSubcat(catName || (catMap && catMap[item.category_id]) || '');
+        if (subI === 'ntax') {
+          var projI = PID_MAP[item.project_id];
+          var d2 = pm[projI];
+          // Убираем из income (отменяем накопление выше)
+          if (iy > curYear || (iy === curYear && im >= curMonth)) {
+            if (d2) d2.bi_plan -= val;
+            offBrkPlan[subI].bi_plan += val;
+            if (d2) d2.be_plan -= val;  // корректируем «Итого офисные»
+          }
+          if (iy === curYear && im === curMonth) {
+            if (d2) d2.hI -= val;                // убираем из income текущего месяца
+            offBrkPlan[subI].bi_hE += val;       // текущий месяц: вычет в колонке Окт
+          }
+          nextMonths.forEach(function(nm, idx) {
+            var nmYM   = nm.year * 100 + nm.month;
+            var itemYM = iy * 100 + im;
+            var match  = idx < 5 ? (iy === nm.year && im === nm.month) : (itemYM >= nmYM);
+            if (match) {
+              if (d2) d2.plan_i[idx] -= val;               // убираем из income помесячно
+              offBrkPlan[subI].plan_e[idx] -= val;         // строка Налоги: помесячно
+              if (d2) d2.plan_e[idx] -= val;               // Итого офисные: помесячно
+            }
+          });
+        }
+      }
+      // Разбивка плана по подкатегориям для внепроектных расходов (project 35)
+      if (item.project_id === 35 && isE) {
+        var catNameEp = (catMap && catMap[item.category_id]) || '';
+        var subEp = epSubcat(catNameEp);
+        var obpEp = epBrkPlan[subEp];
+        if (iy > curYear || (iy === curYear && im >= curMonth)) obpEp.be_plan += val;
+        if (iy === curYear && im === curMonth) obpEp.hE += val;
+        nextMonths.forEach(function(nm, idx) {
+          var nmYM   = nm.year * 100 + nm.month;
+          var itemYM = iy * 100 + im;
+          var match  = idx < 5 ? (iy === nm.year && im === nm.month) : (itemYM >= nmYM);
+          if (match) obpEp.plan_e[idx] += val;
+        });
+      }
+    });
+    // Внебюджетный лимит (org_account_id=150)
+    planItems.forEach(function(item) {
+      if (item.org_account_id !== 150) return;
+      var proj = PID_MAP[item.project_id];
+      if (!proj || !pm[proj]) return;
+      var catNameEb = (catMap && catMap[item.category_id]) || '';
+      var iy  = parseInt(item.plan_paid_date.substring(0, 4));
+      var im  = parseInt(item.plan_paid_date.substring(5, 7));
+      var val = item.total || 0;
+      var isI = (item.type === 30), isE = (item.type === 40);
+      // Займы/кредиты офиса и внепроектных на внебюджетном лимите → финансовая деятельность (как для счёта 36)
+      if ((OXR_PIDS[item.project_id] || item.project_id === 35) && LOAN_CATS[catNameEb]) {
+        if (iy > curYear || (iy === curYear && im >= curMonth)) {
+          if (isI) finPlan.skIn.eb  += val;
+          if (isE) finPlan.skOut.eb += val;
+        }
+        if (iy === curYear && im === curMonth) {
+          if (isI) finPlan.skIn.hEb  += val;
+          if (isE) finPlan.skOut.hEb += val;
+        }
+        return;
+      }
+      if (SKIP[catNameEb]) return;  // категория в SKIP → транзакции тоже не войдут в eCur
+      var d = pm[proj];
+      if (iy > curYear || (iy === curYear && im >= curMonth)) {
+        if (isI) d.bi_eb += val;
+        if (isE) {
+          d.be_eb += val;
+          var _steb = expSubType(catNameEb);
+          d.beEbByType[_steb] = (d.beEbByType[_steb] || 0) + val;
+          if (getExpCatType(catNameEb) === 'ret') d.beEbRet += val;
+        }
+      }
+      if (iy === curYear && im === curMonth) {
+        if (isI) d.hI_eb += val;
+        if (isE) d.hE_eb += val;
+      }
+      // Разбивка внебюджета по подкатегориям для внепроектных расходов (project 35)
+      if (item.project_id === 35 && isE) {
+        var obpEb35 = epBrkPlan[epSubcat(catNameEb)];
+        if (obpEb35) {
+          if (iy > curYear || (iy === curYear && im >= curMonth)) obpEb35.be_eb += val;
+          if (iy === curYear && im === curMonth) obpEb35.hE_eb += val;
+        }
+      }
+      // Разбивка внебюджета по подкатегориям для офисных проектов
+      if (OXR_PIDS[item.project_id] && isE) {
+        var subEb = offSubcat(catNameEb);
+        if (offBrkPlan[subEb]) {
+          if (iy > curYear || (iy === curYear && im >= curMonth)) offBrkPlan[subEb].be_eb += val;
+          if (iy === curYear && im === curMonth) offBrkPlan[subEb].hE_eb += val;
+        }
+      }
+    });
+    // Плановые поступления НДС с реальных счетов (не 36/150) в офисных проектах → ntax.bi_plan
+    // Пример: «Возврат НДС» на Альфа ВСИП (org_account_id=2), категория «Налог - НДС»
+    planItems.forEach(function(item) {
+      if (item.org_account_id === 36 || item.org_account_id === 150) return; // уже учтены выше
+      if (item.type !== 30) return;  // только поступления (income)
+      if (!OXR_PIDS[item.project_id]) return;  // только офисные проекты (pid 24, 26)
+      var catNameR = (catMap && catMap[item.category_id]) || '';
+      if (offSubcat(catNameR) !== 'ntax') return;  // только налоговые категории
+      var iy = parseInt(item.plan_paid_date.substring(0, 4));
+      var im = parseInt(item.plan_paid_date.substring(5, 7));
+      var val = item.total || 0;
+      var proj = PID_MAP[item.project_id];
+      // Итоговый бюджет (be_plan) и разбивка ntax
+      if (iy > curYear || (iy === curYear && im >= curMonth)) {
+        offBrkPlan.ntax.bi_plan += val;
+        if (proj && pm[proj]) pm[proj].be_plan -= val;  // корректируем «Итого офисные»
+      }
+      if (iy === curYear && im === curMonth) {
+        offBrkPlan.ntax.bi_hE += val;  // текущий месяц: вычет в колонке Окт
+      }
+      // Помесячная разбивка (plan_e) для ntax-строки и «Итого офисные»
+      nextMonths.forEach(function(nm, idx) {
+        var nmYM   = nm.year * 100 + nm.month;
+        var itemYM = iy * 100 + im;
+        var match  = idx < 5 ? (iy === nm.year && im === nm.month) : (itemYM >= nmYM);
+        if (match) {
+          offBrkPlan.ntax.plan_e[idx] -= val;          // строка Налоги: помесячно
+          if (proj && pm[proj]) pm[proj].plan_e[idx] -= val;  // Итого офисные: помесячно
+        }
+      });
+    });
+    return {pm: pm, offBrkPlan: offBrkPlan, epBrkPlan: epBrkPlan, finPlan: finPlan};
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // НДС ПРОГНОЗ — расчёт и отображение
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  function calcVatForecast(txns, planItems, plsItems, catMap, curYear, curMonth, today) {
+    // Текущий квартал: первый месяц квартала
+    var q0m = curMonth <= 3 ? 1 : curMonth <= 6 ? 4 : curMonth <= 9 ? 7 : 10;
+    var curYM = curYear * 100 + curMonth;
+
+    // 9 колонок: Q0 + Q+1 + Q+2
+    var cols = [];
+    for (var qi = 0; qi < 9; qi++) {
+      var cm = q0m + qi, cy = curYear;
+      while (cm > 12) { cm -= 12; cy++; }
+      cols.push({y: cy, m: cm, ym: cy * 100 + cm});
+    }
+    // Далее: всё после 9-го месяца
+    var dalM = cols[8].m + 1, dalY = cols[8].y;
+    if (dalM > 12) { dalM = 1; dalY++; }
+    var dalYM = dalY * 100 + dalM;
+
+    // ── Шаг 1: вычисляем эффективные ставки по категориям из фактических PLS ─
+    var TR_PID = 27;  // project_id переводов ВСИП↔ТТ, как в nds.html
+
+    // Период для расчёта ставок = все завершённые кварталы curYear (Янв–конец предыдущего квартала).
+    var prevQEndM = q0m - 1, prevQEndY = curYear;
+    if (prevQEndM <= 0) { prevQEndM += 12; prevQEndY--; }
+    var prevQStartYM = curYear * 100 + 1;           // Янв curYear
+    var prevQEndYM   = prevQEndY * 100 + prevQEndM;
+    var MO_EFF = ['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'];
+    var effQLabel = 'Янв–' + MO_EFF[prevQEndM-1] + '\'' + String(prevQEndY).slice(2);
+
+    // Карта plan_money.id → catType.
+    // PLS-запись содержит plan_money_id — прямую FK на план. У плана есть category_id.
+    var planMoneyTypeMap = {};
+    var planMoneySubTypeMap = {};
+    var planMoneyOffSubMap  = {};  // id → код подкатегории офиса (zp/nzp/km/ntax/...)  // id → 'mat'|'smr'|'smrZ'|'other' (4 бакета для новой таблицы)
+    (planItems || []).forEach(function(pm) {
+      if (!pm.id) return;
+      var catName = catMap[pm.category_id] || '';
+      var t = getExpCatType(catName);
+      if (t && t !== 'zero') planMoneyTypeMap[pm.id] = t;
+      planMoneySubTypeMap[pm.id] = expSubType(catName);
+      planMoneyOffSubMap[pm.id]  = offSubcat(catName);  // для разбивки факт. НДС офиса
+    });
+
+    // Карта plan_money.id → plan_paid_date (period-attribution PLS).
+    // PLS-записи, введённые в текущем периоде, но относящиеся к прошлым периодам,
+    // используют plan_paid_date плана как дату периода вместо p.date (даты ввода).
+    var pmDateMap = {};
+    (planItems || []).forEach(function(pm) {
+      if (pm.id && pm.plan_paid_date) pmDateMap[pm.id] = pm.plan_paid_date;
+    });
+
+    // Множество plan_money.id с category_id=3144 — плановые НДС-платежи в бюджет.
+    // PLS-записи, ссылающиеся на такой план, не являются НДС к вычету от поставщиков.
+    var taxPmSet = {};
+    (planItems || []).forEach(function(pm) {
+      if (pm.id && pm.category_id === 3144) taxPmSet[pm.id] = 1;
+    });
+
+    // Суммируем фактические расходы и НДС по типам за весь curYear.
+    var effExpByType = {}, effVatByType = {};
+    txns.forEach(function(tx) {
+      var aid = tx.org_account_id;
+      if (!VSIP_ACC_IDS[aid] && !TT_ACC_IDS[aid]) return;
+      var txDate = tx.date || '';
+      if (txDate.length < 7) return;
+      var txYM = parseInt(txDate.slice(0,4)) * 100 + parseInt(txDate.slice(5,7));
+      if (txYM < prevQStartYM || txYM > prevQEndYM) return;
+      var catName = catMap[tx.category_id] || '';
+      var expAmt = parseFloat(tx.outcome) || 0;
+      if (!expAmt) return;
+      var t = getExpCatType(catName);
+      if (!t || t === 'zero') return;
+      effExpByType[t] = (effExpByType[t] || 0) + expAmt;
+    });
+    // PLS 3144 — НДС к вычету за весь curYear. ВСИП + ТТ, без трансферов (project_id=27).
+    // Классификация только через plan_money_id → planMoneyTypeMap.
+    // reference_id → tx.id НЕ является надёжной ссылкой (разные суммы), fallback убран.
+    (plsItems || []).forEach(function(p) {
+      if (p.category_id !== 3144) return;
+      if (p.project_id === TR_PID) return;
+      var pEffDate = p.date || '';
+      if (pEffDate.length < 7) return;
+      var pEffYM = parseInt(pEffDate.slice(0,4)) * 100 + parseInt(pEffDate.slice(5,7));
+      if (pEffYM < prevQStartYM || pEffYM > prevQEndYM) return;
+      var vatAmt = parseFloat(p.outcome) || 0;
+      if (!vatAmt) return;
+      var t = planMoneyTypeMap[p.plan_money_id];
+      if (!t) return;
+      effVatByType[t] = (effVatByType[t] || 0) + vatAmt;
+    });
+
+    // Эффективная ставка = НДС / Расходы.
+    // Если числитель = 0 (нет PLS-данных или привязка не сработала) — берём DEFAULT_EFF_RATES.
+    var effRates = {};
+    ['smr', 'mat', 'design', 'bg', 'ar', 'lz', 'buh', 'proj_other'].forEach(function(t) {
+      var denom = effExpByType[t] || 0;
+      var numer = effVatByType[t] || 0;
+      effRates[t] = (denom > 0 && numer > 0) ? Math.min(numer / denom, 22/122) : DEFAULT_EFF_RATES[t];
+    });
+    effRates['zero'] = 0;
+    effRates['ret']  = 22 / 122;  // возвраты клиентам — ставка НДС всегда 22%
+    // Жёсткие ставки: Материалы → 22/122, СМР → 5/105 (статьи «Без НДС» уже→'zero'→0)
+    effRates['mat'] = 22 / 122;
+    effRates['smr'] = 5 / 105;
+
+    // ── Шаг 2: инициализируем слоты данных ───────────────────────────────
+    function makeSlot() {
+      return {
+        inc: 0, exp: 0, vatIn: 0, vatOut: 0,
+        incFact: 0, expFact: 0, expFactBud: 0, vatInFact: 0, vatOutFact: 0,
+        incPlan: 0, expPlan: 0, vatInPlan: 0, vatOutPlan: 0,
+        vatInByProj: {}, vatOutByProj: {},
+        vatInPlanByProj: {}, vatOutPlanByProj: {},
+        vatOutByProjByType: {},     // {projName: {mat,smr,smrZ,other}} — факт НДС по субтипу
+        vatOutOffBySub: {},         // факт НДС офиса по подкатегориям (zp/nzp/km/ntax/...)
+        vatOutPlanByProjByType: {}  // {projName: {mat,smr,smrZ,other}} — план НДС по субтипу
+      };
+    }
+    var data = cols.map(function(c) {
+      var s = makeSlot();
+      s.y = c.y; s.m = c.m; s.ym = c.ym;
+      s.isPast    = c.ym < curYM;
+      s.isCurrent = c.ym === curYM;
+      return s;
+    });
+    var dal = makeSlot();
+
+    // ── Шаг 2b: множество бюджетных (project_id, category_id) из acc=36 по месяцу ─
+    // Ключ: ym → catName → 1. Используется для вычисления остатка бюджета.
+    var budgetedCatsByYM = {};
+    (planItems || []).forEach(function(item) {
+      if (item.org_account_id !== 36 || item.type !== 40) return;
+      var dt = item.plan_paid_date || '';
+      if (dt.length < 7) return;
+      var pYM = parseInt(dt.slice(0, 4)) * 100 + parseInt(dt.slice(5, 7));
+      var catName = catMap[item.category_id] || '';
+      if (!catName) return;
+      if (!budgetedCatsByYM[pYM]) budgetedCatsByYM[pYM] = {};
+      budgetedCatsByYM[pYM][catName] = 1;
+    });
+
+    // ── Шаг 3: факт — транзакции ──────────────────────────────────────────
+    var rejectedIncCats = {};
+    var expFactCurByProj = {};  // per-project expFact current month (for debug table)
+    txns.forEach(function(tx) {
+      var dt = tx.date || '';
+      if (dt.length < 7) return;
+      var tYM = parseInt(dt.slice(0, 4)) * 100 + parseInt(dt.slice(5, 7));
+      var aid = tx.org_account_id;
+      if (!VSIP_ACC_IDS[aid] && !TT_ACC_IDS[aid]) return;
+      var catName  = txCatName(tx, catMap);
+      var projName = PID_MAP[tx.project_id] || '';
+      if (catName === 'Перевод между счетами (поступление)' ||
+          catName === 'Перевод между счетами (списание)') return;
+      if (LOAN_CATS[catName]) return;  // займы — финансовая деятельность, не в НДС
+      var incAmt = parseFloat(tx.income)  || 0;
+      var expAmt = parseFloat(tx.outcome) || 0;
+      var isInc = isIncome(catName);
+      var isExp = isExpense(catName, projName);
+      for (var ci = 0; ci < 9; ci++) {
+        if (cols[ci].ym === tYM && (data[ci].isPast || data[ci].isCurrent)) {
+          if (data[ci].isCurrent && today && dt > today) break;  // текущий месяц: только до выбранной даты
+          if (incAmt > 0 && isInc) data[ci].incFact += incAmt;
+          if (incAmt > 0 && !isInc) rejectedIncCats[catName] = (rejectedIncCats[catName] || 0) + incAmt;
+          if (expAmt && isExp) {
+            data[ci].expFact += expAmt;  // весь isExpense-факт, включая сторно (отрицательные)
+            if (budgetedCatsByYM[tYM] && budgetedCatsByYM[tYM][catName])
+              data[ci].expFactBud += expAmt;
+            if (data[ci].isCurrent && projName)
+              expFactCurByProj[projName] = (expFactCurByProj[projName] || 0) + expAmt;
+          }
+          break;
+        }
+      }
+    });
+
+    // ── Шаг 4pre: множество (дата:сумма) налоговых транзакций для исключения ЕНП ──
+    // PLS cat=3144 без plan_money_id, совпадающие по (дата, сумма) с транзакцией категории
+    // «Налоги и взносы» / «Налоги - НДС» / «Налог на прибыль» — это физические платежи
+    // НДС в бюджет (ЕНП), а не НДС к вычету от поставщиков. Исключаем из vatOutFact.
+    var TAX_CAT_IDS = {3142: 1, 3144: 1, 1009: 1};  // Налоги и взносы, Налоги-НДС, Налог на прибыль
+    var taxTxKey = {};
+    txns.forEach(function(tx) {
+      if (!TAX_CAT_IDS[tx.category_id]) return;
+      var aid = tx.org_account_id;
+      if (!VSIP_ACC_IDS[aid] && !TT_ACC_IDS[aid]) return;
+      var out = parseFloat(tx.outcome) || 0;
+      if (!out) return;
+      taxTxKey[(tx.date || '') + ':' + out] = 1;
+    });
+
+    // Период PLS: plan_paid_date планового платежа (если есть), иначе дата PLS.
+    // Исключение: плановый платёж просрочен (план — до начала текущего квартала),
+    // а фактическая оплата (дата PLS) — в текущем квартале. Тогда период = дата PLS,
+    // иначе НДС уходит в закрытый квартал и выпадает из факта текущего квартала.
+    var _qStartStr = curYear + '-' + (q0m < 10 ? '0' + q0m : '' + q0m) + '-01';
+    function plsPeriodDate(p) {
+      var pd = (p.plan_money_id && pmDateMap[p.plan_money_id]) || '';
+      var ad = p.date || '';
+      if (pd && pd < _qStartStr && ad >= _qStartStr) return ad;
+      return pd || ad;
+    }
+
+    // ── Шаг 4a: vatInFact из PLS category_id=3147 (Налог - НДС, income)
+    // Клиентские транзакции (project_id ≠ TR_PID=27) — НДС хранится в PLS отдельной строкой.
+    // Period-attribution: используем plan_paid_date (если есть) для определения периода,
+    // p.date — только для as-of проверки (запись уже введена на дату отчёта).
+    (plsItems || []).forEach(function(p) {
+      if (p.category_id !== 3147) return;
+      if (p.project_id === TR_PID) return;  // исключаем внутренние переводы ВСИП↔ТТ
+      var periodDate = plsPeriodDate(p);
+      if (periodDate.length < 7) return;
+      var pYM = parseInt(periodDate.slice(0, 4)) * 100 + parseInt(periodDate.slice(5, 7));
+      var pn = PID_MAP[p.project_id] || 'Прочие проекты ИКП';
+      for (var ci = 0; ci < 9; ci++) {
+        if (cols[ci].ym === pYM && (data[ci].isPast || data[ci].isCurrent)) {
+          if (today && p.date > today) break;  // as-of: запись введена не позже даты отчёта (в любом месяце — НДС из оплат после даты отчёта, отнесённый по дате плана в прошлый месяц, не должен попадать в базу)
+          var amt4a = (parseFloat(p.income) || 0) - (parseFloat(p.outcome) || 0);  // нетто, как в ДДС
+          if (!amt4a) break;
+          data[ci].vatInFact += amt4a;
+          data[ci].vatInByProj[pn] = (data[ci].vatInByProj[pn] || 0) + amt4a;
+          break;
+        }
+      }
+    });
+
+    // ── Шаг 4b: vatOutFact из PLS 3144 (НДС к вычету, ВСИП + ТТ, без трансферов)
+    // Period-attribution: используем plan_paid_date (если есть) для определения периода,
+    // p.date — только для as-of проверки (запись уже введена на дату отчёта).
+    (plsItems || []).forEach(function(p) {
+      if (p.category_id !== 3144) return;
+      if (p.project_id === TR_PID) return;  // исключаем трансферы ВСИП↔ТТ
+      var periodDate = plsPeriodDate(p);
+      if (periodDate.length < 7) return;
+      var pYM = parseInt(periodDate.slice(0, 4)) * 100 + parseInt(periodDate.slice(5, 7));
+      var pn = PID_MAP[p.project_id] || 'Прочие проекты ИКП';
+      for (var ci = 0; ci < 9; ci++) {
+        if (cols[ci].ym === pYM && (data[ci].isPast || data[ci].isCurrent)) {
+          if (today && p.date > today) break;  // as-of: запись введена не позже даты отчёта (в любом месяце — НДС из оплат после даты отчёта, отнесённый по дате плана в прошлый месяц, не должен попадать в базу)
+          var amt4b = (parseFloat(p.outcome) || 0) - (parseFloat(p.income) || 0);  // нетто, как в ДДС
+          if (!amt4b) break;
+          // Исключаем НДС-платежи в бюджет: совпадение (дата, сумма) с tax-транзакцией
+          // независимо от pm=0 — охватывает ЕНП и плановые записи «Налоги - август/сентябрь план».
+          if (taxTxKey[(p.date || '') + ':' + amt4b]) break;
+          // Дополнительная защита: plan_money с category_id=3144 (плановые НДС в бюджет)
+          if (p.plan_money_id && taxPmSet[p.plan_money_id]) break;
+          data[ci].vatOutFact += amt4b;
+          data[ci].vatOutByProj[pn] = (data[ci].vatOutByProj[pn] || 0) + amt4b;
+          var _st4b = planMoneySubTypeMap[p.plan_money_id] || 'other';
+          if (!data[ci].vatOutByProjByType[pn]) data[ci].vatOutByProjByType[pn] = {mat:0,smr:0,smrZ:0,other:0};
+          data[ci].vatOutByProjByType[pn][_st4b] = (data[ci].vatOutByProjByType[pn][_st4b] || 0) + amt4b;
+          if (pn === 'Офис (ВСИП+ТТ)') {
+            var _os4b = (p.plan_money_id && planMoneyOffSubMap[p.plan_money_id]) || 'po';
+            data[ci].vatOutOffBySub[_os4b] = (data[ci].vatOutOffBySub[_os4b] || 0) + amt4b;
+          }
+          break;
+        }
+      }
+    });
+
+    // ── Шаг 5: план — только ВСИП Бюджетный лимит (org_account_id=36) ────
+    (planItems || []).forEach(function(item) {
+      if (item.org_account_id !== 36) return;  // только ВСИП Бюджет (план)
+      var dt = item.plan_paid_date || '';
+      if (dt.length < 7) return;
+      var pYM = parseInt(dt.slice(0, 4)) * 100 + parseInt(dt.slice(5, 7));
+      var val     = item.total || 0;
+      var isI     = item.type === 30;
+      var isE     = item.type === 40;
+      var catName = catMap[item.category_id] || '';
+      if (catName === 'Перевод между счетами (поступление)' ||
+          catName === 'Перевод между счетами (списание)') return;
+      if (LOAN_CATS[catName]) return;  // займы — финансовая деятельность, без НДС
+      var tgt = null;
+      if (pYM >= dalYM) {
+        tgt = dal;
+      } else {
+        for (var ci = 0; ci < 9; ci++) {
+          if (cols[ci].ym === pYM) { tgt = data[ci]; break; }
+        }
+      }
+      if (!tgt) return;
+      var pn5 = PID_MAP[item.project_id] || 'Прочие проекты ИКП';
+      if (isI) {
+        tgt.incPlan += val;
+        var zeroIncCats = {'Прочий доход':1,'Проценты к получению':1,'Получение займов':1,
+                           'Налог - НДС':1,'Налоги - НДС':1};
+        if (!zeroIncCats[catName]) {
+          var vi5 = Math.round(val * 22 / 122);
+          tgt.vatInPlan += vi5;
+          tgt.vatInPlanByProj[pn5] = (tgt.vatInPlanByProj[pn5] || 0) + vi5;
+        }
+      }
+      if (isE) {
+        var t = getExpCatType(catName);
+        var rOut = (t && t !== null) ? (effRates[t] || 0) : 0;
+        if (OXR_PIDS[item.project_id]) rOut = 0;  // офисные расходы: НДС не планируется
+        var vo5 = Math.round(val * rOut);
+        tgt.expPlan    += val;
+        tgt.vatOutPlan += vo5;
+        tgt.vatOutPlanByProj[pn5] = (tgt.vatOutPlanByProj[pn5] || 0) + vo5;
+        if (vo5 && !OXR_PIDS[item.project_id]) {
+          if (!tgt.vatOutPlanByProjByType[pn5]) tgt.vatOutPlanByProjByType[pn5] = {mat:0,smr:0,smrZ:0,other:0};
+          var _st5 = expSubType(catName);
+          tgt.vatOutPlanByProjByType[pn5][_st5] = (tgt.vatOutPlanByProjByType[pn5][_st5] || 0) + vo5;
+        }
+      }
+    });
+
+    // ── Предварительный расчёт оплаченных ВБ-позиций (нужен в шаге 5b) ─────
+    var ebPlanIds = {};
+    (planItems || []).forEach(function(item) {
+      if (item.org_account_id === 150 && item.id) ebPlanIds[item.id] = true;
+    });
+    var paidPmIds = {};
+    var paidPmAmts = {};
+    var paidPmOuts = {};   // фактические расходы по оплаченным ВБ-позициям (outcome)
+    txns.forEach(function(tx) {
+      var pmId = tx.plan_money_id;
+      if (!pmId || !ebPlanIds[pmId]) return;
+      var dt = tx.date || '';
+      if (!today || dt <= today) {
+        paidPmIds[pmId] = true;
+        paidPmAmts[pmId] = (paidPmAmts[pmId] || 0) + (parseFloat(tx.income) || 0);
+        paidPmOuts[pmId] = (paidPmOuts[pmId] || 0) + (parseFloat(tx.outcome) || 0);
+      }
+    });
+
+        // ── Шаг 5b: план — Внебюджетный лимит (org_account_id=150) ──────────
+    (planItems || []).forEach(function(item) {
+      if (item.org_account_id !== 150) return;
+      if (item.type !== 40 && item.type !== 30) return;  // расходы и доходы
+      var dt = item.plan_paid_date || '';
+      if (dt.length < 7) return;
+      var pYM = parseInt(dt.slice(0, 4)) * 100 + parseInt(dt.slice(5, 7));
+      var val     = item.total || 0;
+      var catName = catMap[item.category_id] || '';
+      var tgt = null;
+      if (pYM >= dalYM) {
+        tgt = dal;
+      } else {
+        for (var ci = 0; ci < 9; ci++) {
+          if (cols[ci].ym === pYM) { tgt = data[ci]; break; }
+        }
+      }
+      if (!tgt) return;
+      var pn5b = PID_MAP[item.project_id] || 'Прочие проекты ИКП';
+      if (item.type === 40) {  // расходы
+        var t = getExpCatType(catName);
+        var rOut = (t && t !== null) ? (effRates[t] || 0) : 0;
+        if (OXR_PIDS[item.project_id]) rOut = 0;  // офисные расходы: НДС не планируется
+        var vo5b = Math.round(val * rOut);
+        tgt.expPlan    += val;
+        tgt.vatOutPlan += vo5b;
+        tgt.vatOutPlanByProj[pn5b] = (tgt.vatOutPlanByProj[pn5b] || 0) + vo5b;
+        if (vo5b && !OXR_PIDS[item.project_id]) {
+          if (!tgt.vatOutPlanByProjByType[pn5b]) tgt.vatOutPlanByProjByType[pn5b] = {mat:0,smr:0,smrZ:0,other:0};
+          var _st5b = expSubType(catName);
+          tgt.vatOutPlanByProjByType[pn5b][_st5b] = (tgt.vatOutPlanByProjByType[pn5b][_st5b] || 0) + vo5b;
+        }
+      } else if (paidPmIds[item.id]) {  // доходы (type=30) — только фактически полученные
+        // Сумма = фактически полученное (из транзакций), не плановое total
+        // НДС не начисляем расчётно: берётся из PLS cat=3147 (шаг 4a)
+        tgt.incPlan += paidPmAmts[item.id] || 0;
+      }
+    });
+
+    // ── Шаг 5c: фактический НДС из plsItems cat=3144 по plan_money_id внебюджета ──
+    // ebPlanIds и paidPmIds уже вычислены перед шагом 5b
+    var ebExpPlanIds = {}, ebExpPlanYM = {};
+    (planItems || []).forEach(function(item) {
+      if (item.org_account_id === 150 && item.id && item.type === 40) {
+        ebExpPlanIds[item.id] = true;
+        var dt = item.plan_paid_date || '';
+        if (dt.length >= 7)
+          ebExpPlanYM[item.id] = parseInt(dt.slice(0,4)) * 100 + parseInt(dt.slice(5,7));
+      }
+    });
+    // ebPmVatMap — реальный НДС из PLS cat=3144/3147 по ВБ-позициям
+    var ebPmVatMap = {}, vfEbVatAdj = 0;
+    // PLS-строки создаются при проведении транзакции; если транзакцию привязали к плану позже,
+    // у PLS остаётся plan_money_id = 0. Восстанавливаем привязку через транзакцию с тем же
+    // документом: org_id + reference_id + type + is_storno.
+    var _refKey = function(r) { return r.org_id + '|' + r.reference_id + '|' + r.type + '|' + (+r.is_storno ? 1 : 0); };
+    var _refPm = {};
+    txns.forEach(function(tx) {
+      if (!tx.reference_id || !tx.plan_money_id || !ebPlanIds[tx.plan_money_id]) return;
+      var k = _refKey(tx);
+      _refPm[k] = (_refPm[k] === undefined || _refPm[k] === tx.plan_money_id) ? tx.plan_money_id : -1;  // -1: неоднозначно
+    });
+    (plsItems || []).forEach(function(p) {
+      var pmId = p.plan_money_id;
+      if (!pmId && p.reference_id) { var _rp = _refPm[_refKey(p)]; if (_rp > 0) pmId = _rp; }
+      if (!pmId || !ebPlanIds[pmId]) return;
+      var dt = p.date || '';
+      if (today && dt > today) return;
+      if (p.category_id === 3144) {
+        var v = parseFloat(p.outcome) || 0;
+        vfEbVatAdj += v;
+        ebPmVatMap[pmId] = (ebPmVatMap[pmId] || 0) + v;
+      } else if (p.category_id === 3147) {
+        var v = parseFloat(p.income) || 0;
+        vfEbVatAdj -= v;
+        ebPmVatMap[pmId] = (ebPmVatMap[pmId] || 0) - v;
+      }
+    });
+    // Для неоплаченных внебюджетных позиций добавляем расчётный НДС по эффективной ставке
+    // (чтобы reserve учитывал чистый расход, как в таблице buildEbDetails)
+    (planItems || []).forEach(function(item) {
+      if (item.org_account_id !== 150 || item.type !== 40) return;
+      if (paidPmIds[item.id]) return;
+      var iy = parseInt((item.plan_paid_date || '').substring(0, 4));
+      var im = parseInt((item.plan_paid_date || '').substring(5, 7));
+      if (iy < curYear || (iy === curYear && im < curMonth)) return;
+      var catName = (catMap || {})[item.category_id] || '';
+      var t = getExpCatType(catName);
+      var rate = (t && t !== null) ? (effRates[t] || 0) : 0;
+      if (OXR_PIDS[item.project_id]) rate = 0;  // офисные расходы: НДС не планируется
+      vfEbVatAdj += (item.total || 0) * rate;
+    });
+    // vfEbExpAdj: замена плановой валовой суммы на фактическую (для _expOst).
+    // Только EB-расходы (type=40) с датой плана >= curYM: прошлые месяцы уже отражены
+    // в a.e26 через обычный цикл фактических транзакций, повторная корректировка не нужна.
+    var ebActualGross = 0;
+    txns.forEach(function(tx) {
+      var pmId = tx.plan_money_id;
+      if (!pmId || !ebExpPlanIds[pmId]) return;
+      if ((ebExpPlanYM[pmId] || 0) < curYM) return;  // только текущий месяц и будущие
+      var dt = tx.date || '';
+      if (today && dt > today) return;
+      var catName = catMap[tx.category_id] || '';
+      if (LOAN_CATS[catName]) return;
+      if (tx.category_id === 3144 || tx.category_id === 3147) return;
+      ebActualGross += (parseFloat(tx.outcome) || 0) - (parseFloat(tx.income) || 0);
+    });
+    var ebPlanGrossForPaid = 0;
+    (planItems || []).forEach(function(item) {
+      if (item.org_account_id !== 150 || item.type !== 40 || !paidPmIds[item.id]) return;
+      var dt = item.plan_paid_date || '';
+      var pYM = dt.length >= 7 ? parseInt(dt.slice(0,4)) * 100 + parseInt(dt.slice(5,7)) : 0;
+      if (pYM >= curYM) ebPlanGrossForPaid += item.total || 0;  // только тек.месяц и будущие
+    });
+    var vfEbExpAdj = ebActualGross - ebPlanGrossForPaid;
+
+    // ── Шаг 5d: коррекция vatOutPlan для оплаченных ВБ-расходов ─────────────
+    // Шаг 5b добавил НДС по оценочной ставке. Если фактический НДС отличается —
+    // корректируем vatOutPlan на разницу (PLS 3144).
+    (planItems || []).forEach(function(item) {
+      if (item.org_account_id !== 150) return;
+      if (!paidPmIds[item.id]) return;  // только оплаченные
+      var dt = item.plan_paid_date || '';
+      if (dt.length < 7) return;
+      var pYM = parseInt(dt.slice(0, 4)) * 100 + parseInt(dt.slice(5, 7));
+      var tgt = null;
+      if (pYM >= dalYM) { tgt = dal; } else {
+        for (var ci = 0; ci < 9; ci++) { if (cols[ci].ym === pYM) { tgt = data[ci]; break; } }
+      }
+      if (!tgt) return;
+      var catName = catMap[item.category_id] || '';
+      if (item.type === 40) {  // расходы: корректируем vatOutPlan
+        var t = LOAN_CATS[catName] ? null : getExpCatType(catName);
+        var rOut   = (t && t !== null) ? (effRates[t] || 0) : 0;
+        if (OXR_PIDS[item.project_id]) rOut = 0;  // офисные расходы: НДС не планируется
+        var vatEst = Math.round((item.total || 0) * rOut);
+        var vatReal = ebPmVatMap[item.id] || 0;              // факт из PLS 3144
+        var vatDiff = vatReal - vatEst;
+        tgt.vatOutPlan += vatDiff;
+        // Синхронизируем разбивку по проектам: без этого sum(vatOutPlanByProj) ≠ vatOutPlan
+        var pn5d = PID_MAP[item.project_id] || 'Прочие проекты ИКП';
+        tgt.vatOutPlanByProj[pn5d] = (tgt.vatOutPlanByProj[pn5d] || 0) + vatDiff;
+      }
+    });
+
+    // ── Шаг 6: итоговые значения — факт / факт+остаток / план ────────────
+    data.forEach(function(col) {
+      if (col.isPast) {
+        col.inc    = col.incFact;
+        col.exp    = col.expFact;
+        col.vatIn  = col.vatInFact;
+        col.vatOut = col.vatOutFact;
+      } else if (col.isCurrent) {
+        col.inc   = col.incPlan > 0 ? Math.max(col.incFact, col.incPlan) : col.incFact;
+        col.vatIn = col.vatInPlan > 0 ? Math.max(col.vatInFact, col.vatInPlan) : col.vatInFact;
+        var remExp  = Math.max(0, col.expPlan - col.expFact);  // остаток плана по всем фактическим (как в верхней таблице)
+        col.exp     = col.expFact + remExp;
+        // Симметрично vatIn: max(fact, plan) — не меняется при вводе новых расходов, пока факт < плана
+        col.vatOut  = col.vatOutPlan > 0 ? Math.max(col.vatOutFact, col.vatOutPlan) : col.vatOutFact;
+      } else {
+        col.inc    = col.incPlan;
+        col.exp    = col.expPlan;
+        col.vatIn  = col.vatInPlan;
+        col.vatOut = col.vatOutPlan;
+      }
+    });
+    dal.inc    = dal.incPlan;
+    dal.exp    = dal.expPlan;
+    dal.vatIn  = dal.vatInPlan;
+    dal.vatOut = dal.vatOutPlan;
+
+    var pls3144all    = (plsItems||[]).filter(function(p){return p.category_id===3144;});
+    var pls3144count  = pls3144all.length;
+    var pls3144tr     = pls3144all.filter(function(p){return p.project_id===TR_PID;});
+    var pls3144trSum  = pls3144tr.reduce(function(s,p){return s+(parseFloat(p.outcome)||0);},0);
+    var pmMapKeys     = Object.keys(planMoneyTypeMap).length;
+
+    // Корректировка НДС: project_id=36 (Проект Корректировки НДС), org_account_id=149.
+    // type=30 (доход = возврат НДС), type=40 (расход = НДС к уплате).
+    // Диапазон: от начала текущего квартала до конца горизонта прогноза (включая dal).
+    // Дата в текущем квартале → текущий НДС (vatAdjCur); после текущего квартала → прогноз (vatAdjFut).
+    var vatAdjInc = 0, vatAdjExp = 0, vatAdjCur = 0, vatAdjFut = 0;
+    var qStartYM = curYear * 100 + q0m;
+    var qEndYM   = curYear * 100 + q0m + 2;
+    (planItems || []).forEach(function(item) {
+      if (item.project_id !== 36) return;
+      var dt = item.plan_paid_date || '';
+      if (dt.length < 7) return;
+      var pYM = parseInt(dt.slice(0,4)) * 100 + parseInt(dt.slice(5,7));
+      if (pYM < qStartYM) return;  // раньше текущего квартала — не берём
+      var aV = (parseFloat(item.total) || 0) * (item.type === 30 ? 1 : item.type === 40 ? -1 : 0);
+      if (item.type === 30) vatAdjInc += parseFloat(item.total) || 0;
+      if (item.type === 40) vatAdjExp += parseFloat(item.total) || 0;
+      if (pYM <= qEndYM) vatAdjCur += aV; else vatAdjFut += aV;
+    });
+    var vatAdj = vatAdjInc - vatAdjExp;  // положительное = чистый возврат НДС (снижает к уплате)
+
+    // Агрегаты Факт/ИТОГО по НДС — для сводной карточки
+    var vfFVI = 0, vfFVO = 0, vfTVI = 0, vfTVO = 0;
+    data.forEach(function(c) {
+      vfTVI += c.vatIn; vfTVO += c.vatOut;
+      if (c.isPast || c.isCurrent) { vfFVI += c.vatInFact; vfFVO += c.vatOutFact; }
+    });
+    vfTVI += dal.vatIn; vfTVO += dal.vatOut;
+    // Формула: -НДС_поступлений + НДС_выплат + Корректировка_НДС.
+    // Корректировка текущего квартала входит в Факт (текущий НДС), более поздняя — только в ИТОГО.
+    var vfFactVatRes  = -vfFVI + vfFVO + vatAdjCur;
+    var vfItogoVatRes = -vfTVI + vfTVO + vatAdj;
+
+    return {data: data, dal: dal, cols: cols, curYM: curYM, q0m: q0m, dalYM: dalYM,
+            effRates: effRates, effExpByType: effExpByType, effVatByType: effVatByType,
+            pls3144count: pls3144count, pls3144trSum: pls3144trSum,
+            pmMapKeys: pmMapKeys, effQLabel: effQLabel,
+            rejectedIncCats: rejectedIncCats,
+            vatAdj: vatAdj, vatAdjCur: vatAdjCur, vatAdjFut: vatAdjFut,
+            vfFactVatRes: vfFactVatRes,
+            vfItogoVatRes: vfItogoVatRes,
+            vfEbVatAdj: vfEbVatAdj, ebPmVatMap: ebPmVatMap, paidPmIds: paidPmIds, paidPmAmts: paidPmAmts, paidPmOuts: paidPmOuts, vfEbExpAdj: vfEbExpAdj,
+            expFactCurByProj: expFactCurByProj,
+            planMoneySubTypeMap: planMoneySubTypeMap};
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // СВОДНАЯ КАРТОЧКА — прогноз движения денежных средств (над Сводным отчётом)
+  // ═══════════════════════════════════════════════════════════════════════════
+  function buildSummaryCard(sd) {
+    var K = 1000;
+    function fK(v) {
+      if (v === null || v === undefined) return '<span style="color:#9ca3af">—</span>';
+      var abs = Math.round(Math.abs(v) / K);
+      var s = abs.toLocaleString('ru-RU');
+      if (v === 0) return '<span style="color:#9ca3af">0</span>';
+      var clr = v < 0 ? '#dc2626' : '#15803d';
+      var sgn = v < 0 ? '−' : '+';
+      return '<span style="color:' + clr + ';font-weight:600">' + sgn + '&thinsp;' + s + '</span>';
+    }
+    function fKbal(v) {  // для остатка ДС: без знака, просто число
+      var abs = Math.round(Math.abs(v) / K);
+      var s = abs.toLocaleString('ru-RU');
+      var clr = v < 0 ? '#dc2626' : '#1d4ed8';
+      return '<span style="color:' + clr + ';font-weight:700">' + s + '</span>';
+    }
+    var CS = 'border-collapse:collapse;font-family:sans-serif;font-size:12px';
+    var row = function(label, valHtml, bg, bTop) {
+      var bgS  = bg   ? 'background:' + bg + ';' : '';
+      var btS  = bTop ? 'border-top:2px solid #9ca3af;' : 'border-top:1px solid #f0f0f0;';
+      return '<tr style="' + bgS + '">'
+        + '<td style="padding:5px 14px 5px 8px;' + btS + 'white-space:nowrap;color:#374151">' + label + '</td>'
+        + '<td style="padding:5px 8px;text-align:right;' + btS + 'white-space:nowrap">' + valHtml + '</td>'
+        + '</tr>';
+    };
+    var planned = sd.cashBalance + sd.incOst - sd.expOst + sd.finOst + sd.vatFact + sd.vatPlan - sd.reserve;
+    return '<div style="margin-bottom:20px">'
+      + '<div style="font-size:10px;font-weight:700;color:#6b7280;letter-spacing:0.08em;text-transform:uppercase;margin-bottom:6px">Прогноз движения денежных средств</div>'
+      + '<table style="' + CS + '">'
+      + row('Остаток денежных средств на ' + sd.dateStr, fKbal(sd.cashBalance), '', false)
+      + row('Ожидаемые приходы',      fK(sd.incOst),           '', false)
+      + row('Ожидаемые расходы',      fK(-sd.expOst),          '', false)
+      + row('Ожидаемые займы',        fK(sd.finOst),           '', false)
+      + row('Ожидаемый текущий НДС',  fK(sd.vatFact),          '', false)
+      + row('Ожидаемый плановый НДС', fK(sd.vatPlan),          '', false)
+      + row('Изменение резерва',      fK(-sd.reserve),         '#fefce8', false)
+      + row('<strong>Контрольная сумма</strong>', '<strong>' + fK(planned) + '</strong>', '#f0fdf4', true)
+      + '</table></div>';
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // НДС ПРОГНОЗ — РАЗБИВКА ПО СТАТЬЯМ (новая таблица по Макету9)
+  // Колонки: Строка | Субстатья | Остаток | НДС Прогноз | НДС Факт тек.квартал
+  // ═══════════════════════════════════════════════════════════════════════════
+  // noEb = true — база на начало месяца: внебюджетные позиции (счёт 150) не участвуют ни в остатках, ни в плановом НДС
+  //   (в ожидаемых доходах/расходах базы их тоже нет).
+  // smrF — факт СМР тек. месяца (см. _smrF): остаток СМР с НДС считается без минусов по статьям бюджета.
+  function buildVatForecastTable2(vf, pm, factResult, offBrkPlan, epBrkPlan, noEb, smrF) {
+    if (!vf || !pm || !factResult) return '';
+    var acc2     = factResult.acc;
+    var SUBTYPES = ['mat','smr','smrZ','other'];
+    var SUBTYPE_LABELS = {mat:'Материалы', smr:'СМР с НДС', smrZ:'СМР без НДС', other:'Прочие'};
+    function zeroByType() { return {mat:0,smr:0,smrZ:0,other:0}; }
+
+    // ── Факт НДС текущего квартала (прошлые + текущий месяц) ──
+    var factVatInByProj = {};
+    var factVatOutByProjByType = {};
+    (vf.data || []).forEach(function(c) {
+      if (!c.isPast && !c.isCurrent) return;
+      Object.keys(c.vatInByProj || {}).forEach(function(pn) {
+        factVatInByProj[pn] = (factVatInByProj[pn] || 0) + c.vatInByProj[pn];
+      });
+      Object.keys(c.vatOutByProjByType || {}).forEach(function(pn) {
+        if (!factVatOutByProjByType[pn]) factVatOutByProjByType[pn] = zeroByType();
+        SUBTYPES.forEach(function(s) {
+          factVatOutByProjByType[pn][s] += ((c.vatOutByProjByType[pn] || {})[s] || 0);
+        });
+      });
+    });
+
+    // ── Прогноз НДС (остаток плана) ──
+    // Прошлые месяцы: 0; текущий: max(0, plan - fact) по субтипу; будущие + dal: plan целиком.
+    var progVatInByProj = {};
+    var progVatOutByProjByType = {};
+    (vf.data || []).forEach(function(c) {
+      if (c.isPast) return;
+      if (c.isCurrent) {
+        Object.keys(c.vatInPlanByProj || {}).forEach(function(pn) {
+          var rem = Math.max(0, (c.vatInPlanByProj[pn] || 0) - (c.vatInByProj ? (c.vatInByProj[pn] || 0) : 0));
+          if (rem) progVatInByProj[pn] = (progVatInByProj[pn] || 0) + rem;
+        });
+        Object.keys(c.vatOutPlanByProjByType || {}).forEach(function(pn) {
+          if (!progVatOutByProjByType[pn]) progVatOutByProjByType[pn] = zeroByType();
+          var factBT = (c.vatOutByProjByType || {})[pn] || {};
+          SUBTYPES.forEach(function(s) {
+            var rem2 = Math.max(0, ((c.vatOutPlanByProjByType[pn] || {})[s] || 0) - (factBT[s] || 0));
+            progVatOutByProjByType[pn][s] += rem2;
+          });
+        });
+      } else {
+        Object.keys(c.vatInPlanByProj || {}).forEach(function(pn) {
+          progVatInByProj[pn] = (progVatInByProj[pn] || 0) + (c.vatInPlanByProj[pn] || 0);
+        });
+        Object.keys(c.vatOutPlanByProjByType || {}).forEach(function(pn) {
+          if (!progVatOutByProjByType[pn]) progVatOutByProjByType[pn] = zeroByType();
+          SUBTYPES.forEach(function(s) {
+            progVatOutByProjByType[pn][s] += ((c.vatOutPlanByProjByType[pn] || {})[s] || 0);
+          });
+        });
+      }
+    });
+    Object.keys(vf.dal.vatInPlanByProj || {}).forEach(function(pn) {
+      progVatInByProj[pn] = (progVatInByProj[pn] || 0) + (vf.dal.vatInPlanByProj[pn] || 0);
+    });
+    Object.keys(vf.dal.vatOutPlanByProjByType || {}).forEach(function(pn) {
+      if (!progVatOutByProjByType[pn]) progVatOutByProjByType[pn] = zeroByType();
+      SUBTYPES.forEach(function(s) {
+        progVatOutByProjByType[pn][s] += ((vf.dal.vatOutPlanByProjByType[pn] || {})[s] || 0);
+      });
+    });
+
+    // ── Остаток по проекту (совпадает с основной таблицей) ──
+    function projOst2(p, type) {
+      var d = pm[p], a = acc2[p];
+      if (!d || !a) return 0;
+      var b = type === 'inc'
+        ? a.i25 + (a.i26 - a.iCur) + d.bi_plan
+        : a.e25 + (a.e26 - a.eCur) + d.be_plan;
+      var planPart = type === 'inc' ? d.bi_plan : d.be_plan;
+      var eb = noEb ? 0 : (type === 'inc' ? (d.bi_eb || 0) : (d.be_eb || 0));
+      var fact = type === 'inc' ? a.i25 + a.i26 : a.e25 + a.e26;
+      return (b + eb === 0 || (!planPart && !eb)) ? 0 : b + eb - fact;
+    }
+    function projOstByType2(p, st) {
+      var d = pm[p], a = acc2[p];
+      if (!d || !a) return 0;
+      return ((d.bePlanByType || {})[st] || 0) + (noEb ? 0 : ((d.beEbByType || {})[st] || 0)) - ((a.eCurByType || {})[st] || 0);
+    }
+    // Остаток по возвратам покупателям (входят в субтип «Прочие»)
+    function projRetOst2(p) {
+      var d = pm[p], a = acc2[p];
+      if (!d || !a) return 0;
+      return (d.beRet || 0) + (noEb ? 0 : (d.beEbRet || 0)) - (a.eCurRet || 0);
+    }
+    function groupOst2(projName) {
+      var d = pm[projName], a = acc2[projName];
+      if (!d || !a) return 0;
+      var b = a.e25 + (a.e26 - a.eCur) + d.be_plan;
+      var eb = noEb ? 0 : (d.be_eb || 0), fact = a.e25 + a.e26;
+      return (b + eb === 0 || (!d.be_plan && !eb)) ? 0 : b + eb - fact;
+    }
+
+    // ── Форматирование ──
+    function fk2(v) {
+      var n = Math.round((v || 0) / 1000);
+      if (!n) return '<span style="color:#d1d5db">—</span>';
+      return new Intl.NumberFormat('ru-RU').format(n);
+    }
+    function fkSign(v) {
+      var n = Math.round((v || 0) / 1000);
+      if (!n) return '<span style="color:#d1d5db">—</span>';
+      var clr = v > 0 ? '#15803d' : '#dc2626';
+      return '<span style="color:' + clr + ';font-weight:600">' + new Intl.NumberFormat('ru-RU').format(n) + '</span>';
+    }
+
+    var CS2 = 'border-collapse:collapse;width:auto;min-width:500px;font-family:sans-serif;font-size:11px';
+    var TH2  = 'padding:3px 7px;font-size:10px;font-weight:600;color:#374151;border-bottom:2px solid #9ca3af;text-align:right;white-space:nowrap;background:#f8f9fd';
+    var THL2 = TH2 + ';text-align:left;width:150px';
+    var THS2 = TH2 + ';text-align:left;width:110px';
+    var tdL  = function(v,bg){ return '<td style="padding:2px 7px;font-size:11px;border-bottom:1px solid #f0f0f0;color:#374151' + (bg?';background:'+bg:'') + '">' + v + '</td>'; };
+    var tdLs = function(v)   { return '<td style="padding:1px 7px 1px 20px;font-size:10px;border-bottom:1px solid #f8f8f8;color:#78716c">' + v + '</td>'; };
+    var tdR  = function(v,sty){ return '<td style="padding:2px 7px;font-size:11px;border-bottom:1px solid #f0f0f0;text-align:right' + (sty||'') + '">' + v + '</td>'; };
+    var tdRs = function(v,sty){ return '<td style="padding:1px 7px;font-size:10px;border-bottom:1px solid #f8f8f8;text-align:right' + (sty||'') + '">' + v + '</td>'; };
+    var tdTot= function(v,sty){ return '<td style="padding:3px 7px;font-size:11px;font-weight:700;border-top:2px solid #9ca3af;text-align:right' + (sty||'') + '">' + v + '</td>'; };
+    var tdTotL=function(v,bg) { return '<td style="padding:3px 7px;font-size:11px;font-weight:700;border-top:2px solid #9ca3af;text-align:left;background:' + (bg||'#f8f9fd') + '">' + v + '</td>'; };
+
+    var rows2 = '';
+
+    // === ЗАГОЛОВОК ===
+    rows2 += '<tr>'
+      + '<th style="' + THL2 + '">Строка</th>'
+      + '<th style="' + THS2 + '">Субстатья</th>'
+      + '<th style="' + TH2 + ';width:75px">Остаток</th>'
+      + '<th style="' + TH2 + ';width:75px">НДС<br>Прогноз</th>'
+      + '<th style="' + TH2 + ';width:75px;background:#f0f4ff">НДС Факт<br>тек.кв.</th>'
+      + '</tr>';
+
+    // ── ДОХОДЫ ──
+    var totIncOst2=0, totIncVatProg2=0, totIncVatFact2=0;
+    var incRows = '';
+    PROJECTS.forEach(function(p) {
+      if (p === 'Офис (ВСИП+ТТ)' || p === 'Внепроектные расходы') return;
+      var ost    = projOst2(p, 'inc');
+      var vatFa  = factVatInByProj[p] || 0;
+      var vatPr  = Math.round(ost * 22/122);
+      if (!ost && !vatPr && !vatFa) return;
+      totIncOst2 += ost; totIncVatProg2 += vatPr; totIncVatFact2 += vatFa;
+      incRows += '<tr>'
+        + tdL(p) + tdL('')
+        + tdR(fk2(ost))
+        + tdR(fk2(vatPr), ';color:#15803d')
+        + tdR(fk2(vatFa), ';background:#eff6ff')
+        + '</tr>';
+    });
+    rows2 += '<tr style="background:#f0fdf4"><td colspan="5" style="padding:2px 7px;font-size:10px;font-weight:700;color:#166534;border-bottom:1px solid #bbf7d0;letter-spacing:0.05em">ДОХОДЫ</td></tr>';
+    rows2 += incRows;
+    rows2 += '<tr style="background:#f0fdf4">'
+      + tdTotL('Итого доходы','#f0fdf4') + tdTot('','background:#f0fdf4')
+      + tdTot(fk2(totIncOst2),'background:#f0fdf4')
+      + tdTot(fk2(totIncVatProg2),';background:#f0fdf4;color:#15803d')
+      + tdTot(fk2(totIncVatFact2),';background:#dcfce7')
+      + '</tr>';
+
+    // ── РАСХОДЫ ──
+    var totExpOst2=0, totExpVatProg2=0, totExpVatFact2=0;
+    var expRows = '';
+    PROJECTS.forEach(function(p) {
+      if (p === 'Офис (ВСИП+ТТ)' || p === 'Внепроектные расходы') return;
+      var totOst = projOst2(p, 'exp');
+      var fbt    = factVatOutByProjByType[p] || {};
+      var pVatFa = SUBTYPES.reduce(function(sum,k){return sum+(fbt[k]||0);},0);
+      // Compute sub-row НДС прогноз from остаток (Fixes 2 & 4: use rate × ostByType, allow negatives)
+      var pVatPr = 0;
+      var subRowsHtml = '';
+      SUBTYPES.forEach(function(s) {
+        var stOst   = projOstByType2(p, s);
+        if (s === 'smr' && smrF) stOst = smrF.rem5(p) + (noEb ? 0 : smrF.ebRem5(p));   // СМР с НДС: без минусов
+        // СМР без НДС = общий остаток СМР (с НДС + без НДС) − показанный остаток «СМР с НДС».
+        // Так факт «СМР с НДС» сверх его бюджета уменьшает остаток «СМР без НДС» (платёж с НДС по статье,
+        // забюджетированной без НДС), а перерасход «СМР без НДС», уже вычтенный в rem5, не вычитается дважды.
+        // Сумма подстрок равна остатку проекта. НДС не меняется: он считается по строке «СМР с НДС».
+        if (s === 'smrZ') {
+          var _smrShown = smrF ? (smrF.rem5(p) + (noEb ? 0 : smrF.ebRem5(p))) : projOstByType2(p, 'smr');
+          stOst = projOstByType2(p, 'smr') + projOstByType2(p, 'smrZ') - _smrShown;
+        }
+        var stVatFa = fbt[s] || 0;
+        var stVatPr;
+        if (s === 'mat')       { stVatPr = Math.round(stOst * 22/122); }
+        else if (s === 'smr')  { stVatPr = Math.round(stOst * 5/105); }
+        else if (s === 'smrZ') { stVatPr = 0; }
+        else {
+          // Прочие проектные расходы: плановая ставка НДС 0%, кроме возвратов покупателям —
+          // по ним прежняя ставка (НДС плана «Прочие» / план «Прочие», не выше 22/122; по умолчанию proj_other или 22/122).
+          var planOth    = ((pm[p] && pm[p].bePlanByType) ? (pm[p].bePlanByType['other'] || 0) : 0)
+                         + ((pm[p] && pm[p].beEbByType) ? (pm[p].beEbByType['other'] || 0) : 0);   // НДС плана vatPlanOth включает внебюджет
+          var vatPlanOth = ((progVatOutByProjByType[p] || {})['other'] || 0);
+          var rateOth    = (planOth > 0 && vatPlanOth > 0) ? Math.min(vatPlanOth / planOth, 22/122) : ((vf.effRates && vf.effRates['proj_other']) || 22/122);
+          stVatPr = Math.round(projRetOst2(p) * rateOth);
+        }
+        pVatPr += stVatPr;
+        if (!stOst && !stVatPr && !stVatFa) return;
+        subRowsHtml += '<tr>'
+          + tdL('') + tdLs('· ' + SUBTYPE_LABELS[s])
+          + tdRs(fk2(stOst))
+          + tdRs(fk2(stVatPr), ';color:#b45309')
+          + tdRs(fk2(stVatFa), ';background:#fef9c3')
+          + '</tr>';
+      });
+      if (!totOst && !pVatPr && !pVatFa) return;
+      totExpOst2 += totOst; totExpVatProg2 += pVatPr; totExpVatFact2 += pVatFa;
+      // Строка проекта
+      expRows += '<tr style="background:#fff7ed">'
+        + tdL('<strong>' + p + '</strong>','#fff7ed') + tdL('')
+        + tdR(fk2(totOst), ';font-weight:600')
+        + tdR(fk2(pVatPr), ';color:#b45309;font-weight:600')
+        + tdR(fk2(pVatFa), ';background:#fef9c3')
+        + '</tr>';
+      expRows += subRowsHtml;
+    });
+    // Офисные расходы
+    // НДС прогноз для группового проекта (без субтипов): blended rate от плана
+    function groupVatProg2(projName, ost) {
+      var pbt2 = progVatOutByProjByType[projName] || {};
+      var d2   = pm[projName];
+      var planTot = d2 ? SUBTYPES.reduce(function(s,k){return s+((d2.bePlanByType||{})[k]||0);},0) : 0;
+      var vatPlanTot = SUBTYPES.reduce(function(s,k){return s+(pbt2[k]||0);},0);
+      var r = (planTot > 0 && vatPlanTot > 0) ? Math.min(vatPlanTot/planTot, 22/122) : ((vf.effRates && vf.effRates['proj_other']) || 22/122);
+      return Math.round(ost * r);
+    }
+    function groupVatFact2(projName) {
+      var fbt2 = factVatOutByProjByType[projName] || {};
+      return SUBTYPES.reduce(function(s,k){return s+(fbt2[k]||0);},0);
+    }
+    // Офисные расходы — в стиле проектов, разбивка по статьям.
+    // Плановый НДС по офису = 0: ставки по плановым офисным расходам обнулены (OXR_PIDS → rOut = 0),
+    // поэтому fallback на proj_other / 22/122 (как в groupVatProg2) для офиса не применяется.
+    var _offBrkF = (factResult && factResult.offBrk) || {};
+    var _offFactBySub = {};
+    (vf.data || []).forEach(function(c) {
+      if (!c.isPast && !c.isCurrent) return;
+      Object.keys(c.vatOutOffBySub || {}).forEach(function(k) {
+        _offFactBySub[k] = (_offFactBySub[k] || 0) + c.vatOutOffBySub[k];
+      });
+    });
+    function _offOst(code) {
+      var obp = offBrkPlan ? offBrkPlan[code] : null;
+      var plan = obp ? (obp.be_plan || 0) + (noEb ? 0 : (obp.be_eb || 0)) : 0;
+      var fCur = (_offBrkF[code] && _offBrkF[code].fCur) || 0;
+      return plan ? plan - fCur : 0;   // как groupOst2: без плана остаток = 0
+    }
+    var OFF_GROUPS = [
+      {label:'Зарплата',          codes:['zp']},
+      {label:'Налоги с зарплаты', codes:['nzp']},
+      {label:'Командировки',      codes:['km']},
+      {label:'Прочий офис',       codes:['bk','lz','ar','buh','pct','bg','ret','po']}
+    ];
+    var offTotOst = 0, offTotFa = 0, offSubHtml = '';
+    OFF_GROUPS.forEach(function(g) {
+      var o = 0, fa = 0;
+      g.codes.forEach(function(c) { o += _offOst(c); fa += _offFactBySub[c] || 0; });
+      offTotOst += o; offTotFa += fa;
+      if (!o && !fa) return;
+      offSubHtml += '<tr>'
+        + tdL('') + tdLs('· ' + g.label)
+        + tdRs(fk2(o))
+        + tdRs(fk2(0), ';color:#b45309')
+        + tdRs(fk2(fa), ';background:#fef9c3')
+        + '</tr>';
+    });
+    if (offTotOst || offTotFa) {
+      expRows += '<tr style="background:#fff7ed">'
+        + tdL('<strong>Офисные расходы</strong>','#fff7ed') + tdL('')
+        + tdR(fk2(offTotOst), ';font-weight:600')
+        + tdR(fk2(0), ';color:#b45309;font-weight:600')
+        + tdR(fk2(offTotFa), ';background:#fef9c3')
+        + '</tr>' + offSubHtml;
+      totExpOst2 += offTotOst; totExpVatFact2 += offTotFa;
+    }
+    // Налоги (офисная статья ntax) — отдельной строкой
+    var taxOst2 = _offOst('ntax'), taxFa2 = _offFactBySub['ntax'] || 0;
+    if (taxOst2 || taxFa2) {
+      expRows += '<tr>'
+        + tdL('Налоги') + tdL('')
+        + tdR(fk2(taxOst2))
+        + tdR(fk2(0), ';color:#b45309')
+        + tdR(fk2(taxFa2), ';background:#fef9c3')
+        + '</tr>';
+      totExpOst2 += taxOst2; totExpVatFact2 += taxFa2;
+    }
+    // Внепроектные расходы
+    var epOst2    = groupOst2('Внепроектные расходы');
+    // НДС прогноз по статьям — как в проектах (не средняя ставка по группе):
+    // материалы 22/122, СМР с НДС 5/105 (rem5), без НДС 0, прочие — только возвраты покупателям по их ставке.
+    var epVatPr2  = (function(p) {
+      var v = 0;
+      SUBTYPES.forEach(function(s) {
+        if (s === 'mat') v += Math.round(projOstByType2(p, 'mat') * 22/122);
+        else if (s === 'smr') {
+          var o5 = smrF ? (smrF.rem5(p) + (noEb ? 0 : smrF.ebRem5(p))) : projOstByType2(p, 'smr');
+          v += Math.round(o5 * 5/105);
+        } else if (s === 'other') {
+          var planOth    = ((pm[p] && pm[p].bePlanByType) ? (pm[p].bePlanByType['other'] || 0) : 0)
+                         + ((pm[p] && pm[p].beEbByType) ? (pm[p].beEbByType['other'] || 0) : 0);   // НДС плана vatPlanOth включает внебюджет
+          var vatPlanOth = ((progVatOutByProjByType[p] || {})['other'] || 0);
+          var rateOth    = (planOth > 0 && vatPlanOth > 0) ? Math.min(vatPlanOth / planOth, 22/122) : ((vf.effRates && vf.effRates['proj_other']) || 22/122);
+          v += Math.round(projRetOst2(p) * rateOth);
+        }
+      });
+      return v;
+    })('Внепроектные расходы');
+    var epVatFa2  = groupVatFact2('Внепроектные расходы');
+    if (epOst2 || epVatPr2 || epVatFa2) {
+      expRows += '<tr>'
+        + tdL('Внепроектные расходы') + tdL('')
+        + tdR(fk2(epOst2))
+        + tdR(fk2(epVatPr2), ';color:#b45309')
+        + tdR(fk2(epVatFa2), ';background:#fef9c3')
+        + '</tr>';
+      totExpOst2 += epOst2; totExpVatProg2 += epVatPr2; totExpVatFact2 += epVatFa2;
+    }
+    rows2 += '<tr style="background:#fff7ed"><td colspan="5" style="padding:2px 7px;font-size:10px;font-weight:700;color:#92400e;border-bottom:1px solid #fed7aa;letter-spacing:0.05em">РАСХОДЫ</td></tr>';
+    rows2 += expRows;
+    rows2 += '<tr style="background:#fff7ed">'
+      + tdTotL('Итого расходы','#fff7ed') + tdTot('','background:#fff7ed')
+      + tdTot(fk2(totExpOst2),'background:#fff7ed')
+      + tdTot(fk2(totExpVatProg2),';background:#fff7ed;color:#92400e')
+      + tdTot(fk2(totExpVatFact2),';background:#fef9c3')
+      + '</tr>';
+
+    // ── КОРРЕКТИРОВКА НДС ──
+    // Дата корректировки в текущем квартале → «Факт тек. квартал» (текущий НДС),
+    // после текущего квартала → «НДС Прогноз».
+    var vatAdjCur2 = vf.vatAdjCur || 0;
+    var vatAdjFut2 = vf.vatAdjFut || 0;
+    rows2 += '<tr style="background:#fefce8">'
+      + tdL('Корректировка НДС','#fefce8') + tdL('')
+      + tdR('<span style="color:#d1d5db">—</span>')
+      + tdR(vatAdjFut2 ? fkSign(vatAdjFut2) : '<span style="color:#d1d5db">—</span>', ';font-weight:600')
+      + tdR(vatAdjCur2 ? fkSign(vatAdjCur2) : '<span style="color:#d1d5db">—</span>', ';background:#fef9c3;font-weight:600')
+      + '</tr>';
+
+    // ── ИТОГО НДС ──
+    // Формула: -НДС_доходов + НДС_расходов + Корректировка. >0 = к уплате, <0 = к получению.
+    var factNet2  = -totIncVatFact2 + totExpVatFact2 + vatAdjCur2;
+    var progNet2  = -totIncVatProg2 + totExpVatProg2 + vatAdjFut2;
+    var recvProg  = progNet2 <= 0 ? progNet2 : 0;
+    var recvFact  = factNet2 <= 0 ? factNet2 : 0;
+    var payProg   = progNet2 > 0  ? progNet2 : 0;
+    var payFact   = factNet2 > 0  ? factNet2 : 0;
+    rows2 += '<tr style="background:#eff6ff">'
+      + tdTotL('НДС к уплате','#eff6ff') + tdTot('','background:#eff6ff')
+      + tdTot('','background:#eff6ff')
+      + tdTot(fkSign(recvProg),';background:#eff6ff')
+      + tdTot(fkSign(recvFact),';background:#dbeafe')
+      + '</tr>';
+    rows2 += '<tr style="background:#eff6ff">'
+      + tdTotL('НДС к возмещению','#eff6ff') + tdTot('','background:#eff6ff')
+      + tdTot('','background:#eff6ff')
+      + tdTot(fkSign(payProg),';background:#eff6ff')
+      + tdTot(fkSign(payFact),';background:#dbeafe')
+      + '</tr>';
+
+    var _html2 = '<div style="margin-top:20px">'
+      + '<div style="font-size:13px;font-weight:700;color:#374151;padding:3px 5px 2px;border-bottom:2px solid #9ca3af;background:#f8f9fd">'
+      + 'НДС ПРОГНОЗ — РАЗБИВКА ПО СТАТЬЯМ (тыс. руб.)</div>'
+      + '<table style="' + CS2 + '">' + rows2 + '</table></div>';
+    return {html: _html2, vatFact: factNet2, vatPlan: progNet2, incVatProg: totIncVatProg2, expVatProg: totExpVatProg2};
+  }
+
+  // Раскрывающийся список транзакций по счёту Внебюджетный лимит
+  function buildEbDetails(planItems, catMap, curYear, curMonth, effRates, ebPmVatMap, paidPmIds, paidPmAmts, matVatDiff, smrVatDiff, smrParts, paidPmOuts, smVat, trVat) {
+    smVat = smVat || {exp: 0, inc: 0, off: 0};
+    trVat = trVat || {sum: 0, list: []};
+    var trDiff = Math.round(trVat.sum || 0);   // НДС от переносов бюджета: доход (+)
+    paidPmOuts = paidPmOuts || {};
+    effRates = effRates || {};
+    ebPmVatMap = ebPmVatMap || {};
+    paidPmIds = paidPmIds || {};
+    paidPmAmts = paidPmAmts || {};
+    var items = (planItems || []).filter(function(item) {
+      if (item.org_account_id !== 150) return false;
+      var iy = parseInt((item.plan_paid_date || '').substring(0, 4));
+      var im = parseInt((item.plan_paid_date || '').substring(5, 7));
+      return (iy > curYear) || (iy === curYear && im >= curMonth);
+    });
+    if (!items.length && !trDiff) return '';
+
+    items.sort(function(a, b) {
+      return (b.plan_paid_date || '').localeCompare(a.plan_paid_date || '');
+    });
+
+    var total = items.reduce(function(s, item) { return s + (item.total || 0); }, 0);
+    var fmtFull = function(v) { return new Intl.NumberFormat('ru-RU').format(Math.round(v || 0)); };
+    var fmtK    = function(v) { return new Intl.NumberFormat('ru-RU').format(Math.round((v || 0) / 1000)); };
+
+    function ebVat(item, amtFact) {
+      var amt = (amtFact !== undefined) ? amtFact : (item.total || 0);
+      var catName = catMap[item.category_id] || '';
+      // Оплачен — берём реальный НДС из PLS cat=3144/3147.
+      // Для расходов (type=40): PLS 3144 ведётся → доверяем PLS даже если 0 (ИП, нулевая ставка).
+      // Для доходов (type=30): PLS 3144/3147 не генерируются — откатываемся к оценке по ставке.
+      if (paidPmIds[item.id]) {
+        // Знак НДС = знак суммы: ebPmVatMap для расходов = 3144 outcome (сторно/возврат — отрицательный),
+        // для доходов = −3147 income. Модуль не берём, иначе у возврата НДС прибавляется к сумме.
+        var vatPls = Math.round(ebPmVatMap[item.id] || 0);
+        var vatS = item.type === 40 ? vatPls : -vatPls;
+        return { net: amt - vatS, vat: vatS };
+      }
+      // Оценка по эффективной ставке (только для неоплаченных позиций)
+      var rate;
+      if (item.type === 40) {
+        var t = getExpCatType(catName);
+        rate = (t && t !== null) ? (effRates[t] || 0) : 0;
+      } else {
+        var zeroIncCats = {'Прочий доход':1,'Проценты к получению':1,'Получение займов':1,
+                           'Налог - НДС':1,'Налоги - НДС':1};
+        rate = zeroIncCats[catName] ? 0 : 22 / 122;
+      }
+      var vat = Math.round(amt * rate);
+      return { net: amt - vat, vat: vat };
+    }
+
+    var totVatDiff = Math.round(matVatDiff || 0);
+    var smrDiff    = Math.round(smrVatDiff || 0);   // доход (+): уменьшает итог расходов
+    var totAmt = 0, totNet = 0, totVat = 0;
+        var rows = items.map(function(item) {
+      var dt = item.plan_paid_date || '';
+      var dateStr = dt.length >= 10
+        ? dt.slice(8, 10) + '.' + dt.slice(5, 7) + '.' + dt.slice(0, 4) : dt;
+      var cat  = catMap[item.category_id] || '';
+      var proj = PID_MAP[item.project_id] || ('id:' + item.project_id);
+      var name = item.name || item.note || cat;
+      var isExp = item.type === 40;
+      // Оплаченные позиции — фактическая сумма (доход: поступления, расход: выплаты); неоплаченные — план
+      var amt   = !paidPmIds[item.id] ? (item.total || 0)
+                : (isExp ? (paidPmOuts[item.id] || item.total || 0) : (paidPmAmts[item.id] || item.total || 0));
+      var v = ebVat(item, amt);
+      var sign = isExp ? 1 : -1;
+      totAmt += sign * amt; totNet += sign * v.net; totVat += sign * v.vat;
+      // Знак по движению денег: расход «−», доход/возврат расхода (сторно) «+»
+      var sgn = function(x) { var c = -sign * x; return (c < 0 ? '- ' : '+ ') + fmtFull(Math.abs(c)); };
+      var ret = isExp && amt < 0;
+      return '<tr>'
+        + '<td style="padding:2px 8px;font-size:10px;color:#6b7280;white-space:nowrap">' + dateStr + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;color:#374151;max-width:100px;overflow:hidden;text-overflow:ellipsis">' + name + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;color:#6b7280;white-space:nowrap">' + proj + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;white-space:nowrap;font-weight:600;color:'
+          + ((isExp && !ret) ? '#dc2626' : '#15803d') + '">'
+          + sgn(amt) + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;white-space:nowrap;color:#374151">' + sgn(v.net) + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;white-space:nowrap;color:#6b7280">' + sgn(v.vat) + '</td>'
+        + '</tr>';
+    }).join('');
+
+    // Итого с учётом разницы в НДС по материалам
+    var smDiff    = (smVat.exp || 0) - (smVat.inc || 0) + (smVat.off || 0);   // Разница в прочем НДС: доход (+)
+    var grandAmt  = totAmt  + totVatDiff - smrDiff - smDiff - trDiff;
+    var grandNet  = totNet  + totVatDiff - smrDiff - smDiff - trDiff;  // разницы идут в «Без НДС»
+    var totSign   = grandAmt >= 0 ? '- ' : '+ ';
+    var totColor  = grandAmt >= 0 ? '#dc2626' : '#15803d';
+    var totalRow  = '<tr style="background:#f3f4f6;font-weight:600">'
+      + '<td colspan="3" style="padding:2px 8px;font-size:10px;color:#374151;text-align:right">Итого</td>'
+      + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + totColor + '">' + totSign + fmtFull(Math.abs(grandAmt)) + '</td>'
+      + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:#374151">' + totSign + fmtFull(Math.abs(grandNet)) + '</td>'
+      + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:#6b7280">' + totSign + fmtFull(Math.abs(totVat)) + '</td>'
+      + '</tr>';
+
+    // Разница в плановом НДС от материалов: Σ(материалы тек. месяца × 22/122) − фактический НДС (PLS 3144).
+    var vatDiffRow = '';
+    if (totVatDiff !== 0) {
+      var dSign  = totVatDiff > 0 ? '- ' : '+ ';
+      var dColor = totVatDiff > 0 ? '#dc2626' : '#15803d';
+      vatDiffRow = '<tr style="background:#fffbeb">'
+        + '<td colspan="3" style="padding:2px 8px;font-size:10px;color:#92400e;text-align:right;font-style:italic">Разница в плановом НДС от материалов</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + dColor + ';white-space:nowrap">'
+        + dSign + fmtFull(Math.abs(totVatDiff)) + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + dColor + ';white-space:nowrap">'
+        + dSign + fmtFull(Math.abs(totVatDiff)) + '</td>'
+        + '<td></td>'
+        + '</tr>';
+    }
+    // Разница в плановом НДС от СМР: Σ(СМР тек. месяца × 22/122) − Σ(те же × 5/105). Доход, со знаком «+».
+    if (smrDiff !== 0) {
+      var sSign  = smrDiff > 0 ? '+ ' : '- ';
+      var sColor = smrDiff > 0 ? '#15803d' : '#dc2626';
+      vatDiffRow += '<tr style="background:#fffbeb">'
+        + '<td colspan="3" style="padding:2px 8px;font-size:10px;color:#92400e;text-align:right;font-style:italic"'
+        + (smrParts && smrParts.list && smrParts.list.length ? ' title="' + smrParts.list.join('&#10;') + '"' : '')
+        + '>Разница в плановом НДС от СМР</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + sColor + ';white-space:nowrap">'
+        + sSign + fmtFull(Math.abs(smrDiff)) + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + sColor + ';white-space:nowrap">'
+        + sSign + fmtFull(Math.abs(smrDiff)) + '</td>'
+        + '<td></td>'
+        + '</tr>';
+    }
+
+    // Разница в прочем НДС: Проект СМ (+ НДС расходов − НДС доходов) + НДС от офисных расходов
+    if (smDiff !== 0) {
+      var mSign  = smDiff > 0 ? '+ ' : '- ';
+      var mColor = smDiff > 0 ? '#15803d' : '#dc2626';
+      vatDiffRow += '<tr style="background:#fffbeb">'
+        + '<td colspan="3" style="padding:2px 8px;font-size:10px;color:#92400e;text-align:right;font-style:italic"'
+        + ' title="Проект СМ: НДС от расходов + ' + fmtFull(smVat.exp) + ' · НДС от доходов − ' + fmtFull(smVat.inc)
+        + '&#10;НДС от офисных расходов: + ' + fmtFull(smVat.off) + '"'
+        + '>Разница в прочем НДС</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + mColor + ';white-space:nowrap">'
+        + mSign + fmtFull(Math.abs(smDiff)) + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + mColor + ';white-space:nowrap">'
+        + mSign + fmtFull(Math.abs(smDiff)) + '</td>'
+        + '<td></td>'
+        + '</tr>';
+    }
+    // НДС от переносов бюджета (Перенос± с месяцем решения = месяц отчёта): Σ сумма переноса × плановая ставка статьи
+    // (материалы 22/122, СМР с НДС 5/105, без НДС 0). Доход (+): рост планового НДС к вычету увеличивает резерв.
+    if (trDiff !== 0) {
+      var tSign  = trDiff > 0 ? '+ ' : '- ';
+      var tColor = trDiff > 0 ? '#15803d' : '#dc2626';
+      vatDiffRow += '<tr style="background:#fffbeb">'
+        + '<td colspan="3" style="padding:2px 8px;font-size:10px;color:#92400e;text-align:right;font-style:italic"'
+        + (trVat.list && trVat.list.length ? ' title="' + trVat.list.join('&#10;').replace(/"/g, '&quot;') + '"' : '')
+        + '>НДС от переносов бюджета</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + tColor + ';white-space:nowrap">'
+        + tSign + fmtFull(Math.abs(trDiff)) + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + tColor + ';white-space:nowrap">'
+        + tSign + fmtFull(Math.abs(trDiff)) + '</td>'
+        + '<td></td>'
+        + '</tr>';
+    }
+    return '<details style="margin-top:6px;font-family:sans-serif;max-width:50%">'
+      + '<summary style="cursor:pointer;padding:5px 8px;font-size:10.5px;color:#6b7280;'
+      + 'list-style:none;-webkit-appearance:none;user-select:none;background:#f8f9fd;'
+      + 'border-top:1px solid #e5e7eb">'
+      + '&#9660; Внебюджетный лимит (' + items.length + ' тр. на ' + fmtK(totAmt) + ' тыс. р.)'
+      + '</summary>'
+      + '<table style="width:100%;border-collapse:collapse;background:#fff">'
+      + '<tr style="background:#f3f4f6">'
+      + '<th style="padding:2px 8px;font-size:9.5px;text-align:left;color:#9ca3af;font-weight:600;white-space:nowrap">Дата</th>'
+      + '<th style="padding:2px 8px;font-size:9.5px;text-align:left;color:#9ca3af;font-weight:600">Контрагент / Категория</th>'
+      + '<th style="padding:2px 8px;font-size:9.5px;text-align:left;color:#9ca3af;font-weight:600;white-space:nowrap">Проект</th>'
+      + '<th style="padding:2px 8px;font-size:9.5px;text-align:right;color:#9ca3af;font-weight:600;white-space:nowrap">Сумма</th>'
+      + '<th style="padding:2px 8px;font-size:9.5px;text-align:right;color:#9ca3af;font-weight:600;white-space:nowrap">Без НДС</th>'
+      + '<th style="padding:2px 8px;font-size:9.5px;text-align:right;color:#9ca3af;font-weight:600;white-space:nowrap">НДС</th>'
+      + '</tr>'
+      + rows
+      + vatDiffRow
+      + totalRow
+      + '</table>'
+      + '</details>';
+  }
+
+  // Построение таблицы
+  function buildTable(result, pm, curYear, curMonth, nextMonths, offBrkPlan, epBrkPlan, vat, finPlan, vf, today, sd, sdPrev, ebHtml) {
+    var acc    = result.acc;
+    var fin    = result.fin;
+    var offBrk = result.offBrk || newOffBrk();
+    var epBrk  = result.epBrk  || newOffBrk();
+    var vSt  = result.vSt,  tSt  = result.tSt;
+    var vEnd = result.vEnd, tEnd = result.tEnd;
+    var voSt = result.voSt || 0, voEnd = result.voEnd || 0;  // ВСИП Прочие (счета 211 и 212)
+    var tSt0 = vSt + tSt, tEnd0 = vEnd + tEnd;
+
+    var todayStr  = today.slice(8,10) + '.' + today.slice(5,7) + '.' + today.slice(0,4);
+    var jan1Str   = '01.01.' + curYear;
+    var curMon    = MS[curMonth - 1];
+    var prevYear  = curYear - 1;
+
+    var SEP = ';border-left:2px solid #3d5c7a';
+    var BT  = ';border-top:2px solid #c5cfe8';
+    var BT2 = ';border-top:2px solid #4a6a8a';
+    var BL2 = ';border-left:2px solid #4a6a8a';
+
+    function TH(v, s)  { return '<th style="padding:5px 6px;text-align:right;border-bottom:2px solid #3d5c7a;font-size:10px;font-weight:600;white-space:nowrap' + (s||'') + '">' + v + '</th>'; }
+    function THl(v, s) { return '<th style="padding:5px 6px;text-align:left;border-bottom:2px solid #3d5c7a;font-size:10px;font-weight:600' + (s||'') + '">' + v + '</th>'; }
+    function TD(v, s)  { return '<td style="padding:2px 6px;text-align:right;border-bottom:1px solid #f0f0f0;white-space:nowrap' + (s||'') + '">' + v + '</td>'; }
+    function TDl(v, s) { return '<td style="padding:2px 6px;border-bottom:1px solid #f0f0f0;white-space:nowrap' + (s||'') + '">' + v + '</td>'; }
+    function dash()    { return '<span style="color:#ccc">—</span>'; }
+
+    // 6 пустых ячеек для колонок плана (с SEP на первой)
+    function planEmpty() {
+      return TD(dash(), SEP) + TD(dash()) + TD(dash()) + TD(dash()) + TD(dash()) + TD(dash());
+    }
+
+    function getBudget(p, type) {
+      var a = acc[p], d = pm[p];
+      return type === 'inc'
+        ? a.i25 + (a.i26 - a.iCur) + d.bi_plan
+        : a.e25 + (a.e26 - a.eCur) + d.be_plan;
+    }
+
+    var EP_NAME  = 'Внепроектные расходы';
+    var OFF_NAME = 'Офис (ВСИП+ТТ)';
+    function totals(type, projList) {
+      var t = { b:0, f25:0, f26:0, fCur:0, fH:0, fH_eb:0, plan:[0,0,0,0,0,0] };
+      var totalOst = 0;
+      (projList || PROJECTS).forEach(function(p) {
+        var d = pm[p], a = acc[p];
+        var b        = getBudget(p, type);
+        var planPart = (type === 'inc') ? d.bi_plan : d.be_plan;
+        var eb       = (type === 'inc') ? (d.bi_eb || 0) : (d.be_eb || 0);
+        var pf25     = (type === 'inc') ? a.i25  : a.e25;
+        var pf26     = (type === 'inc') ? a.i26  : a.e26;
+        var pFact    = pf25 + pf26;
+        totalOst += (b + eb === 0 || (!planPart && !eb)) ? 0 : b + eb - pFact;
+        t.b    += b;
+        t.f25  += pf25;
+        t.f26  += pf26;
+        t.fCur += (type === 'inc') ? a.iCur : a.eCur;
+        t.fH   += (type === 'inc') ? d.hI   : d.hE;
+        t.fH_eb += (type === 'inc') ? (d.hI_eb || 0) : (d.hE_eb || 0);
+        for (var i = 0; i < 6; i++)
+          t.plan[i] += (type === 'inc') ? d.plan_i[i] : d.plan_e[i];
+      });
+      t.fact = t.f25 + t.f26;
+      t.ost  = totalOst;
+      return t;
+    }
+    // a − b по всем полям (для нетто: расходы − доходы внепроектных)
+    function totDiff(a, b) {
+      var r = { plan:[0,0,0,0,0,0] };
+      ['b','f25','f26','fCur','fH','fH_eb','fact','ost'].forEach(function(k) { r[k] = (a[k]||0) - (b[k]||0); });
+      for (var i = 0; i < 6; i++) r.plan[i] = (a.plan[i]||0) - (b.plan[i]||0);
+      return r;
+    }
+
+    function pRow(p, type, rowLabel) {
+      var d = pm[p], a = acc[p];
+      var b    = getBudget(p, type);
+      var f25  = (type === 'inc') ? a.i25  : a.e25;
+      var f26  = (type === 'inc') ? a.i26  : a.e26;
+      var fCur = (type === 'inc') ? a.iCur : a.eCur;
+      var h    = (type === 'inc') ? d.hI   : d.hE;
+      var hEb  = (type === 'inc') ? (d.hI_eb || 0) : (d.hE_eb || 0);
+      var plan = (type === 'inc') ? d.plan_i : d.plan_e;
+      var planPart = (type === 'inc') ? d.bi_plan : d.be_plan;
+      var eb   = (type === 'inc') ? (d.bi_eb || 0) : (d.be_eb || 0);
+      var fact = f25 + f26, ost = (b + eb === 0 || (!planPart && !eb)) ? 0 : b + eb - fact;
+      if (!b && !fact && plan.every(function(x){ return !x; })) return '';
+      return '<tr>'
+        + TDl(rowLabel !== undefined ? rowLabel : p)
+        + TD(fmtK(b), ';color:#9ca3af')
+        + TD(fmtK(f25), SEP) + TD(fmtK(f26))
+        + TD(fmtK(fact, true))
+        + TD(fmtK(ost, false, true), ost < 0 ? ';color:#dc2626' : '')
+        + TD(fmtK(hEb), SEP) + TD(fmtK(h)) + TD(fmtK(fCur))
+        + plan.map(function(v, i) { return TD(fmtK(v), i === 0 ? SEP : ''); }).join('')
+        + '</tr>';
+    }
+
+    function totRow(label, t, bg) {
+      bg = bg || '#eef2ff';
+      return '<tr style="background:' + bg + '">'
+        + TDl('<strong>' + label + '</strong>', BT)
+        + TD(fmtK(t.b, true), ';color:#9ca3af' + BT)
+        + TD(fmtK(t.f25, true), SEP + BT) + TD(fmtK(t.f26, true), BT)
+        + TD(fmtK(t.fact, true), BT)
+        + TD(fmtK(t.ost, true, true), (t.ost < 0 ? ';color:#dc2626' : '') + BT)
+        + TD(fmtK(t.fH_eb, true), SEP + BT) + TD(fmtK(t.fH, true), BT) + TD(fmtK(t.fCur, true), BT)
+        + t.plan.map(function(v, i) { return TD(fmtK(v, true), (i === 0 ? SEP : '') + BT); }).join('')
+        + '</tr>';
+    }
+
+    // Секция офисных расходов с разбивкой по подкатегориям
+    function offExpSection() {
+      var proj = 'Офис (ВСИП+ТТ)';
+      var d = pm[proj], a = acc[proj];
+      // Подкатегории кроме po, отсортированные по f26 убыванию
+      var subs = OFF_SUBCATS.filter(function(s) {
+        return s.code !== 'po' && (offBrk[s.code].f25 || offBrk[s.code].f26 || offBrk[s.code].fCur
+          || (offBrkPlan && offBrkPlan[s.code].be_plan));
+      });
+      subs.sort(function(a, b) { return (offBrk[b.code].f26||0) - (offBrk[a.code].f26||0); });
+      // po всегда последние
+      var poSub = OFF_SUBCATS.filter(function(s) { return s.code === 'po'; })[0];
+      if (offBrk.po.f25 || offBrk.po.f26 || offBrk.po.fCur || (offBrkPlan && offBrkPlan.po.be_plan))
+        subs.push(poSub);
+      var subRows = subs.map(function(s) {
+        var brk = offBrk[s.code];
+        var obp = offBrkPlan ? offBrkPlan[s.code] : null;
+        var tot = brk.f25 + brk.f26;
+        // Бюджет = факт_25 + (факт_26 - тек.мес) + план_от_тек.мес − план. поступления НДС
+        var vatInc = (s.code === 'ntax' && obp) ? (obp.bi_plan || 0) : 0;
+        var b    = brk.f25 + (brk.f26 - brk.fCur) + (obp ? obp.be_plan : 0) - vatInc;
+        var obEb = obp ? (obp.be_eb || 0) : 0;
+        var ost  = (b + obEb === 0 || !obp || (!obp.be_plan && !obEb && !vatInc)) ? 0 : b + obEb - tot;
+        var hE  = obp ? (obp.hE - (obp.bi_hE || 0)) : 0;
+        return '<tr>'
+          + TDl('<span style="padding-left:14px">' + s.label + '</span>')
+          + TD(fmtK(b), ';color:#9ca3af')
+          + TD(fmtK(brk.f25), SEP) + TD(fmtK(brk.f26))
+          + TD(fmtK(tot, true))
+          + TD(fmtK(ost, false, true), ost < 0 ? ';color:#dc2626' : '')
+          + TD(fmtK(obp ? (obp.hE_eb || 0) : 0), SEP) + TD(fmtK(hE)) + TD(fmtK(brk.fCur))
+          + (obp ? obp.plan_e : [0,0,0,0,0,0]).map(function(v, i) {
+              return TD(fmtK(v), i === 0 ? SEP : '');
+            }).join('')
+          + '</tr>';
+      }).join('');
+      // Итого офисные
+      var f25 = a ? a.e25 : 0, f26 = a ? a.e26 : 0, fCur = a ? a.eCur : 0;
+      var b = getBudget(proj, 'exp');
+      var eb_off = d ? (d.be_eb || 0) : 0;
+      var hEb_off = d ? (d.hE_eb || 0) : 0;
+      var plan = d ? d.plan_e : [0,0,0,0,0,0];
+      var fact = f25 + f26, ost = (b + eb_off === 0 || (!d || (!d.be_plan && !eb_off))) ? 0 : b + eb_off - fact;
+      return sectionHdr('ОФИСНЫЕ РАСХОДЫ', '#f3f0ff', '#4c1d95', '#c4b5fd')
+        + subRows
+        + '<tr style="background:#ede9fe">'
+        + TDl('<strong>Итого офисные расходы</strong>', BT)
+        + TD(fmtK(b, true), ';color:#9ca3af' + BT)
+        + TD(fmtK(f25, true), SEP + BT) + TD(fmtK(f26, true), BT)
+        + TD(fmtK(fact, true), BT)
+        + TD(fmtK(ost, true, true), (ost < 0 ? ';color:#dc2626' : '') + BT)
+        + TD(fmtK(hEb_off, true), SEP + BT) + TD(fmtK(d ? d.hE : 0, true), BT) + TD(fmtK(fCur, true), BT)
+        + plan.map(function(v, i) { return TD(fmtK(v, true), (i === 0 ? SEP : '') + BT); }).join('')
+        + '</tr>';
+    }
+
+    // Секция внепроектных расходов (project 35) с разбивкой по статьям
+    function epExpSection() {
+      var proj = 'Внепроектные расходы';
+      if (!acc[proj]) return '';
+      var a = acc[proj], d = pm[proj];
+      if (!a.i25 && !a.i26 && !a.iCur && !a.e25 && !a.e26 && !a.eCur
+          && (!d || (!d.bi_plan && !d.be_plan && !d.bi_eb && !d.be_eb))) return '';
+
+      // Подкатегории расходов по EP_SUBCATS, отфильтровать нулевые (кроме po — всегда последние)
+      var subs = EP_SUBCATS.filter(function(s) {
+        return s.code !== 'po' && (epBrk[s.code].f25 || epBrk[s.code].f26 || epBrk[s.code].fCur
+          || (epBrkPlan && (epBrkPlan[s.code].be_plan || epBrkPlan[s.code].be_eb)));
+      });
+      subs.sort(function(x, y) { return (epBrk[y.code].f26||0) - (epBrk[x.code].f26||0); });
+      var poSub = EP_SUBCATS.filter(function(s) { return s.code === 'po'; })[0];
+      if (epBrk.po.f25 || epBrk.po.f26 || epBrk.po.fCur || (epBrkPlan && (epBrkPlan.po.be_plan || epBrkPlan.po.be_eb)))
+        subs.push(poSub);
+
+      var subRows = subs.map(function(s) {
+        var brk = epBrk[s.code];
+        var obp = epBrkPlan ? epBrkPlan[s.code] : null;
+        var tot = brk.f25 + brk.f26;
+        var b   = brk.f25 + (brk.f26 - brk.fCur) + (obp ? obp.be_plan : 0);
+        var obEb = obp ? (obp.be_eb || 0) : 0;   // внебюджетный лимит — в остатке (как у офиса)
+        var ost = (b + obEb === 0 || !obp || (!obp.be_plan && !obEb)) ? 0 : b + obEb - tot;
+        var hE  = obp ? obp.hE : 0;
+        return '<tr>'
+          + TDl('<span style="padding-left:14px">' + s.label + '</span>')
+          + TD(fmtK(b), ';color:#9ca3af')
+          + TD(fmtK(brk.f25), SEP) + TD(fmtK(brk.f26))
+          + TD(fmtK(tot, true))
+          + TD(fmtK(ost, false, true), ost < 0 ? ';color:#dc2626' : '')
+          + TD(fmtK(obp ? (obp.hE_eb || 0) : 0), SEP) + TD(fmtK(hE)) + TD(fmtK(brk.fCur))
+          + (obp ? obp.plan_e : [0,0,0,0,0,0]).map(function(v, i) {
+              return TD(fmtK(v), i === 0 ? SEP : '');
+            }).join('')
+          + '</tr>';
+      }).join('');
+
+      return sectionHdr('ВНЕПРОЕКТНЫЕ РАСХОДЫ', '#f0fdf4', '#065f46', '#6ee7b7')
+        + pRow(proj, 'inc', 'Внепроектные доходы')
+        + subRows
+        + totRow('Итого нетто внепроектные расходы', tEpNet, '#dcfce7');
+    }
+
+    // Строка финансовой деятельности: только факт-колонки, план пустой
+    function finRow(label, item) {
+      var f25 = item.f25, f26 = item.f26, tot = f25 + f26, fCur = item.fCur;
+      if (!tot && !fCur) return '';
+      return '<tr>'
+        + TDl(label, ';padding-left:14px')
+        + TD(dash(), ';color:#9ca3af')
+        + TD(fmtK(f25), SEP) + TD(fmtK(f26))
+        + TD(fmtK(tot, true))
+        + TD(dash())
+        + TD(dash(), SEP) + TD(dash()) + TD(fmtK(fCur))
+        + planEmpty()
+        + '</tr>';
+    }
+
+    // Строка займов: факт + план (hPlan — тек.мес.бюджет, planArr — 6 план.месяцев)
+    // hEb — внебюджетный лимит тек. месяца (колонка «Внебюдж.»), eb — внебюджет тек.+будущих месяцев (в остатке)
+    function finLoanRow(label, item, hPlan, planArr, hEb, eb) {
+      var f25 = item.f25, f26 = item.f26, tot = f25 + f26, fCur = item.fCur;
+      hPlan = hPlan || 0; hEb = hEb || 0; eb = eb || 0;
+      planArr = planArr || [0,0,0,0,0,0];
+      var hasPlan = hPlan > 0 || eb > 0 || planArr.some(function(v) { return v > 0; });
+      if (!tot && !fCur && !hasPlan) return '';
+      // Бюджет и Остаток — та же логика, что у остальных строк (внебюджет — только в остатке, как у офиса)
+      var planSum = planArr.reduce(function(s, v) { return s + v; }, 0);
+      var b   = f25 + (f26 - fCur) + hPlan + planSum;
+      var ost = (b + eb === 0 || (!hPlan && !planSum && !eb)) ? 0 : b + eb - tot;
+      return '<tr>'
+        + TDl(label, ';padding-left:14px')
+        + TD(fmtK(b), ';color:#9ca3af')
+        + TD(fmtK(f25), SEP) + TD(fmtK(f26))
+        + TD(fmtK(tot, true))
+        + TD(fmtK(ost, false, true), ost < 0 ? ';color:#dc2626' : '')
+        + TD(eb ? fmtK(hEb) : dash(), SEP) + TD(fmtK(hPlan)) + TD(fmtK(fCur))
+        + planArr.map(function(v, i) { return TD(fmtK(v), i === 0 ? SEP : ''); }).join('')
+        + '</tr>';
+    }
+
+    // Итого нетто финансовой деятельности
+    var finNetF25  = fin.skIn.f25  + fin.trIn.f25  - fin.skOut.f25  - fin.int.f25  - fin.trOut.f25;
+    var finNetF26  = fin.skIn.f26  + fin.trIn.f26  - fin.skOut.f26  - fin.int.f26  - fin.trOut.f26;
+    var finNetCur  = fin.skIn.fCur + fin.trIn.fCur - fin.skOut.fCur - fin.int.fCur - fin.trOut.fCur;
+    var finNetTot  = finNetF25 + finNetF26;
+    // Плановое нетто финансовой деятельности (займы; переводы и % — без плана)
+    var fp = finPlan || {skIn:{hI:0,plan:[0,0,0,0,0,0]}, skOut:{hE:0,plan:[0,0,0,0,0,0]}};
+    var finNetPlanCur = fp.skIn.hI - fp.skOut.hE;
+    var finNetPlan    = fp.skIn.plan.map(function(v, i) { return v - fp.skOut.plan[i]; });
+    // Бюджет и остаток — только по finLoanRow-строкам (у finRow нет плана → ост = 0)
+    var skInPlanSum   = fp.skIn.plan.reduce(function(s,v){ return s+v; }, 0);
+    var skInB         = fin.skIn.f25  + (fin.skIn.f26  - fin.skIn.fCur)  + fp.skIn.hI  + skInPlanSum;
+    var skInEb        = fp.skIn.eb || 0, skOutEb = fp.skOut.eb || 0;   // внебюджетные займы — в остатке
+    var skInOst       = (skInB + skInEb === 0  || (!fp.skIn.hI  && !skInPlanSum && !skInEb))  ? 0 : skInB + skInEb - (fin.skIn.f25  + fin.skIn.f26);
+    var skOutPlanSum  = fp.skOut.plan.reduce(function(s,v){ return s+v; }, 0);
+    var skOutB        = fin.skOut.f25 + (fin.skOut.f26 - fin.skOut.fCur) + fp.skOut.hE + skOutPlanSum;
+    var skOutOst      = (skOutB + skOutEb === 0 || (!fp.skOut.hE && !skOutPlanSum && !skOutEb)) ? 0 : skOutB + skOutEb - (fin.skOut.f25 + fin.skOut.f26);
+    var finNetB       = skInB - skOutB;
+    var finNetOst     = skInOst - skOutOst;
+
+    // Доходы — без внепроектных (они показываются только в нетто внепроектных расходов)
+    var PROJ_NO_EP   = PROJECTS.filter(function(p) { return p !== EP_NAME; });
+    var PROJ_PROJECT = PROJECTS.filter(function(p) { return p !== EP_NAME && p !== OFF_NAME; });
+    var ti     = totals('inc', PROJ_NO_EP);
+    var tEpNet = totDiff(totals('exp', [EP_NAME]), totals('inc', [EP_NAME]));  // нетто внепроектные
+    var te     = totDiff(totals('exp'), totals('inc', [EP_NAME]));             // проекты + офис + нетто внепроектные
+    var tProj  = totals('exp', PROJ_PROJECT);                                  // итого проектные расходы
+    // Поправка по оплаченным внебюджетным расходам (факт − план) — входит в Остаток ИТОГО РАСХОДЫ,
+    // чтобы Остаток совпадал с «Ожидаемыми расходами» прогноза ДС
+    var ebExpAdj = (vf && vf.vfEbExpAdj) || 0;
+    te.ost += ebExpAdj;
+
+    // Контрольная сумма:
+    // Остаток_нач + Доходы_26 + ФинПриход_26 - Расходы_26 - ФинРасход_26 = Остаток_кон
+    var finIn26  = fin.skIn.f26  + fin.trIn.f26;
+    var finOut26 = fin.skOut.f26 + fin.int.f26 + fin.trOut.f26;
+    var ctrl = tSt0 + (ti.f26 + finIn26) - (te.f26 + finOut26) - tEnd0;
+    var cOk  = Math.abs(ctrl) < 1000;
+
+    var vatD = {in_25:0, in_26:0, in_cur:0, out_25:0, out_26:0, out_cur:0};
+    var effVatIn = 0, effVatOut = 0;  // используются в расчёте планового результата
+    // НДС Прогноз → Сводный отчёт: сдвиг на квартал
+    // Текущий квартал (Q0) → следующий (Q+1): 1/3 в каждый месяц
+    // Q+1 → "+дальше" (Q+2): одной суммой
+    var vatInPlan  = [0,0,0,0,0,0];
+    var vatOutPlan = [0,0,0,0,0,0];
+    var vatInCurPlan  = 0;
+    var vatOutCurPlan = 0;
+    if (vf && vf.data) {
+      var _getQ = function(m) { return Math.ceil(m / 3); };
+      var curQ   = _getQ(curMonth);                           // 1-4
+      var nextQ  = (curQ % 4) + 1;
+      var nextQY = (curQ === 4) ? curYear + 1 : curYear;
+      // Суммируем vatIn/vatOut из НДС Прогноз по кварталам
+      var _qIn = {}, _qOut = {};
+      vf.data.forEach(function(col) {
+        var key = col.y + '-' + _getQ(col.m);
+        _qIn[key]  = (_qIn[key]  || 0) + col.vatIn;
+        _qOut[key] = (_qOut[key] || 0) + col.vatOut;
+      });
+      var cqIn  = _qIn[curYear + '-' + curQ]    || 0;  // Q0 НДС
+      var cqOut = _qOut[curYear + '-' + curQ]   || 0;
+      var nqIn  = _qIn[nextQY  + '-' + nextQ]   || 0;  // Q+1 НДС
+      var nqOut = _qOut[nextQY + '-' + nextQ]   || 0;
+      var nnQ   = (nextQ % 4) + 1;
+      var nnQY  = (nextQ === 4) ? nextQY + 1 : nextQY;
+      var nnIn  = _qIn[nnQY  + '-' + nnQ]       || 0;  // Q+2 НДС (платёж в Q+3)
+      var nnOut = _qOut[nnQY + '-' + nnQ]       || 0;
+
+      // Q0 → Q+1: по 1/3 в каждый месяц Q+1
+      nextMonths.forEach(function(nm, i) {
+        if (i === 5) return;
+        if (_getQ(nm.month) === nextQ && nm.year === nextQY) {
+          vatInPlan[i]  = Math.round(cqIn  / 3);
+          vatOutPlan[i] = Math.round(cqOut / 3);
+        }
+      });
+      // Q+1 → Q+2: по 1/3 в каждый месяц Q+2 (те что попадают в nextMonths[0..4])
+      var nqInPer  = Math.round(nqIn  / 3);
+      var nqOutPer = Math.round(nqOut / 3);
+      var q2Count  = 0;
+      nextMonths.forEach(function(nm, i) {
+        if (i === 5) return;
+        if (_getQ(nm.month) === nnQ && nm.year === nnQY) {
+          vatInPlan[i]  = nqInPer;
+          vatOutPlan[i] = nqOutPer;
+          q2Count++;
+        }
+      });
+      // "+далее": оставшиеся месяцы Q+2 (1/3 × оставшихся) + Q+2 НДС (→ Q+3, весь в "+далее")
+      // + хвост прогноза за горизонтом 9 мес. (vf.dal) — тоже уплачивается позже, в «+далее»
+      vatInPlan[5]  = (3 - q2Count) * nqInPer  + nnIn  + ((vf.dal && vf.dal.vatIn)  || 0);
+      vatOutPlan[5] = (3 - q2Count) * nqOutPer + nnOut + ((vf.dal && vf.dal.vatOut) || 0);
+    }
+    var vatInTot  = vatD.in_25  + vatD.in_26;
+    // Плановый НДС от поступлений — итог доходов из таблицы «НДС Прогноз» (buildVatForecastTable2)
+    var vatInOst  = (sd && sd.incVatProg) || 0;
+    // Плановый НДС от расходов — итог расходов из таблицы «НДС Прогноз»
+    var vatOutOst = (sd && sd.expVatProg) || 0;
+    // НДС по платежам текущего квартала (= «Ожидаемый текущий НДС») и корректировки НДС (НДС Прогноз)
+    var vatQFact = (sd && sd.vatFact) || 0;
+    // Корректировки: только после текущего квартала (корректировки тек. квартала уже в vatQFact)
+    var vatAdjQ  = (vf && vf.vatAdjFut) || 0;
+    // Резерв = Поступления без НДС − Расходы без НДС + остаток ДС на дату + движение займов
+    //          + НДС по платежам тек. квартала + Корректировки НДС
+    var reserveTbl = (ti.ost - vatInOst) - (te.ost - vatOutOst) + tEnd0 + finNetOst + vatQFact + vatAdjQ;
+    if (sd && Math.abs(reserveTbl - (-sd.reserve)) > 1)
+      console.warn('[Резерв] основная таблица', Math.round(reserveTbl), '≠ прогноз ДС', Math.round(-sd.reserve));
+    // Строка только со значением в колонке «Остаток»
+    function ostOnlyRow(label, v, bold, bg) {
+      var bt = bold ? BT : '';
+      return '<tr' + (bg ? ' style="background:' + bg + '"' : '') + '>'
+        + TDl(label, bt)
+        + TD(dash(), ';color:#9ca3af' + bt)
+        + TD(dash(), SEP + bt) + TD(dash(), bt)
+        + TD(dash(), bt)
+        + TD(fmtK(v, bold, true), (v < 0 ? ';color:#dc2626' : '') + bt)
+        + TD(dash(), SEP + bt) + TD(dash(), bt) + TD(dash(), bt)
+        + planEmpty()
+        + '</tr>';
+    }
+    var vatOutTot = vatD.out_25 + vatD.out_26;
+    // Плановый остаток нарастающим итогом (нетто по НДС + финансовая деятельность)
+    // Правило: если план строки = 0, остаток = 0 (не вычитаем факт из нуля)
+    var planBal_cur = Math.round(tEnd0
+      + (ti.fH  > 0 ? ti.fH  - ti.fCur          : 0) * (1 - effVatIn)   // остаток план опер. поступлений
+      - (te.fH  > 0 ? te.fH  - te.fCur          : 0) * (1 - effVatOut)  // остаток план опер. выплат
+      + (fp.skIn.hI  > 0 ? fp.skIn.hI  - fin.skIn.fCur  : 0)            // остаток план получения займов
+      - (fp.skOut.hE > 0 ? fp.skOut.hE - fin.skOut.fCur : 0));           // остаток план выплаты займов
+    var planBal = [0, 0, 0, 0, 0, 0];
+    for (var bi = 0; bi < 6; bi++) {
+      var bPrev = bi === 0 ? planBal_cur : planBal[bi - 1];
+      planBal[bi] = Math.round(bPrev
+        + ti.plan[bi] * (1 - effVatIn)
+        - te.plan[bi] * (1 - effVatOut)
+        + fp.skIn.plan[bi]                         // плановое получение займов
+        - fp.skOut.plan[bi]);                      // плановая выплата займов
+    }
+
+    var yearLabel = curYear + '<br><span style="font-weight:400;font-size:9px">янв–' + curMon.toLowerCase() + '</span>';
+
+    var sectionHdr = function(text, bg, color, border) {
+      return '<tr style="background:' + bg + '"><td colspan="15" style="padding:4px 8px;font-weight:700;font-size:11.5px;color:' + color + ';border-bottom:1px solid ' + border + '">' + text + '</td></tr>';
+    };
+
+    // Строка остатка: метка span на кол.1-3, значение в кол.4
+    function balRow(lbl, v, total, bg) {
+      return '<tr style="font-size:10.5px' + (bg ? ';background:' + bg : '') + '">'
+        + '<td colspan="3" style="padding:2px 6px;border-bottom:1px solid #f0f0f0;white-space:nowrap;color:#374151">'
+        + (total ? '<strong>' + lbl + '</strong>' : lbl)
+        + '</td>'
+        + TD(fmtBal(v, total), '')
+        + TD(dash()) + TD(dash())
+        + TD(dash(), SEP) + TD(dash()) + TD(dash())
+        + planEmpty()
+        + '</tr>';
+    }
+    function balOpenRow(entity, v, total) {
+      return balRow('Остаток на ' + jan1Str + ' · ' + entity, v, total, total ? '#d1e8ff' : '');
+    }
+    function balCloseRow(entity, v, total) {
+      return balRow('Остаток на ' + todayStr + ' · ' + entity, v, total, total ? '#d1e8ff' : '');
+    }
+
+    // Переводы между счетами — одна строка нетто
+    var trNet = {
+      f25:  fin.trIn.f25  - fin.trOut.f25,
+      f26:  fin.trIn.f26  - fin.trOut.f26,
+      fCur: fin.trIn.fCur - fin.trOut.fCur
+    };
+
+    var ctrlStr = (function() {
+      var absV = Math.abs(ctrl) / 1000;
+      var s = absV.toFixed(1).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+      return ctrl < 0 ? '(' + s + ')' : s;
+    })();
+
+    return '<table style="width:100%;border-collapse:collapse;font-size:11px">'
+      + '<thead>'
+      // ── ПРОГНОЗ ДВИЖЕНИЯ ДЕНЕЖНЫХ СРЕДСТВ ────────────────────────────────
+
+      + (function() {
+        if (!sd) return '';
+        function sdFmt(v) {
+          if (v === 0) return '<span style="color:#9ca3af">0</span>';
+          var absV = Math.abs(v) / 1000;
+          var parts = absV.toFixed(1).split('.');
+          parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
+          var s = parts.join('.');
+          var clr = v < 0 ? '#dc2626' : '#15803d';
+          var sgn = v < 0 ? '− ' : '+ ';
+          return '<span style="color:' + clr + ';font-weight:600">' + sgn + s + '</span>';
+        }
+        var LS  = 'padding:3px 6px;font-size:11px;white-space:nowrap;color:#374151;border-bottom:1px solid #e5e7eb';
+        var VS  = 'padding:3px 6px;text-align:right;font-size:11px;white-space:nowrap;border-bottom:1px solid #e5e7eb';
+        var VSP = VS + ';color:#6b7280';
+        var VSD = VS + ';border-left:1px solid #e5e7eb';
+        var ES  = 'border-bottom:1px solid #e5e7eb';
+        // Жирный красный (минус = выплата) / жирный зелёный (плюс = получение)
+        function sdFmtB(v) {
+          if (v === 0) return '<span style="color:#9ca3af">0</span>';
+          return sdFmt(v).replace('font-weight:600', 'font-weight:700');
+        }
+        // Разбивка остатка на выбранную дату — справа от прогноза (только на выбранную дату)
+        // Значение — в колонке «Остаток»; описание растянуто на 9 колонок справа,
+        // чтобы не расширять колонки основной таблицы
+        var RSV = VS + ';border-left:2px solid #3d5c7a';
+        var RSL = 'padding:3px 6px;font-size:11px;white-space:nowrap;color:#374151;border-bottom:1px solid #e5e7eb';
+        function balSide(lbl, v, bold) {
+          var val = fmtBal(v, !!bold), txt = 'Остаток на ' + sd.dateStr + ' · ' + lbl;
+          return '<td style="' + RSV + (bold ? ';border-top:1px solid #9ca3af' : '') + '">' + val + '</td>'
+            + '<td colspan="9" style="' + RSL + (bold ? ';font-weight:700;border-top:1px solid #9ca3af' : '') + '">' + txt + '</td>';
+        }
+        var _sbB = (sd.balVsip || 0) - (sd.balVsipOth || 0), _sbO = sd.balVsipOth || 0, _sbT = sd.balTT || 0;
+        var sideRows = [
+          balSide('ВСИП Банки',  _sbB),
+          balSide('ВСИП Прочие', _sbO),
+          balSide('ТТ',          _sbT),
+          balSide('ИТОГО',       _sbB + _sbO + _sbT, true)
+        ];
+        var sideIdx = 0;
+        function sdRow(lbl, valHtml, valPrevHtml, diffHtml, bg, small) {
+          var side = sideIdx < sideRows.length ? sideRows[sideIdx++] : null;
+          var fs = small ? ';font-size:10px' : '';   // шрифт на 1 меньше основного (11px)
+          return '<tr' + (bg ? ' style="background:' + bg + '"' : '') + '>'
+            + '<td colspan="2" style="' + LS + (bg ? ';background:' + bg : '') + fs + '">' + lbl + '</td>'
+            + '<td style="' + VS  + (bg ? ';background:' + bg : '') + fs + '">' + valHtml + '</td>'
+            + '<td style="' + VSP + (bg ? ';background:' + bg : '') + fs + '">' + (valPrevHtml || '') + '</td>'
+            + '<td style="' + VSD + (bg ? ';background:' + bg : '') + fs + '">' + (diffHtml || '') + '</td>'
+            + (side || '<td colspan="10" style="' + ES + (bg ? ';background:' + bg : '') + '"></td>')
+            + '</tr>';
+        }
+        var reserveDiff = sdPrev ? sdFmt(sdPrev.reserve - sd.reserve) : null;
+        return '<tr style="background:#1e3a5f">'
+          + '<td colspan="15" style="padding:3px 6px;font-size:9px;font-weight:700;color:#a8c4e0;letter-spacing:0.08em;text-transform:uppercase">ПРОГНОЗ ДВИЖЕНИЯ ДЕНЕЖНЫХ СРЕДСТВ · тыс. руб.</td>'
+          + '</tr>'
+          + '<tr style="background:#1e3a5f">'
+          + '<td colspan="2" style="border-bottom:1px solid #2d4f7c"></td>'
+          + '<td style="padding:2px 6px;text-align:right;font-size:9px;color:#a8c4e0;white-space:nowrap;border-bottom:1px solid #2d4f7c">' + sd.dateStr + '</td>'
+          + '<td style="padding:2px 6px;text-align:right;font-size:9px;color:#6b8ba4;white-space:nowrap;border-bottom:1px solid #2d4f7c">' + (sdPrev ? sdPrev.dateStr : '') + '</td>'
+          + '<td style="padding:2px 6px;text-align:center;font-size:9px;color:#6b8ba4;white-space:nowrap;border-bottom:1px solid #2d4f7c">Δ</td>'
+          + '<td colspan="10" style="border-bottom:1px solid #2d4f7c"></td>'
+          + '</tr>'
+          + sdRow('Текущий остаток ДС', fmtBal(sd.cashBalance, false), sdPrev ? fmtBal(sdPrev.cashBalance, false) : null, null)
+          + sdRow('Ожидаемые приходы',      sdFmt(sd.incOst),    sdPrev ? sdFmt(sdPrev.incOst)    : null, null)
+          + sdRow('Ожидаемые расходы',      sdFmt(-sd.expOst),   sdPrev ? sdFmt(-sdPrev.expOst)   : null, null)
+          // Справочная строка: в дальнейших расчётах таблицы не используется
+          + sdRow('Нетто Приходы/Расходы',  sdFmt(sd.incOst - sd.expOst), sdPrev ? sdFmt(sdPrev.incOst - sdPrev.expOst) : null, null, '', true)
+          + sdRow('Выплата/Получение займов', sdFmtB(sd.finOst), sdPrev ? sdFmtB(sdPrev.finOst)   : null, null)
+          + sdRow('Ожидаемый текущий НДС',  sdFmt(sd.vatFact),   sdPrev ? sdFmt(sdPrev.vatFact)   : null, null)
+          + sdRow('Ожидаемый плановый НДС', sdFmt(sd.vatPlan),   sdPrev ? sdFmt(sdPrev.vatPlan)   : null, null)
+          + sdRow('Резерв выплат по завершенным проектам', sdFmt(-sd.reserve),  sdPrev ? sdFmt(-sdPrev.reserve)  : null, reserveDiff, '#fefce8')
+          + '<tr style="background:#f0fdf4">'
+          + '<td colspan="2" style="padding:4px 6px;font-size:11px;font-weight:700;white-space:nowrap;color:#374151;border-top:2px solid #9ca3af;border-bottom:1px solid #e5e7eb">Контрольная сумма</td>'
+          + '<td style="padding:4px 6px;text-align:right;font-size:11px;font-weight:700;white-space:nowrap;border-top:2px solid #9ca3af;border-bottom:1px solid #e5e7eb"><span style="color:#9ca3af">0</span></td>'
+          + '<td style="padding:4px 6px;text-align:right;font-size:11px;font-weight:700;white-space:nowrap;border-top:2px solid #9ca3af;border-bottom:1px solid #e5e7eb;color:#6b7280"><span style="color:#9ca3af">0</span></td>'
+          + '<td style="border-top:2px solid #9ca3af;border-bottom:1px solid #e5e7eb;border-left:1px solid #e5e7eb"></td>'
+          + '<td colspan="10" style="border-top:2px solid #9ca3af;border-bottom:1px solid #e5e7eb"></td>'
+          + '</tr>'
+          + (ebHtml ? '<tr><td colspan="15" style="padding:0;background:#f8f9fd">' + ebHtml + '</td></tr>' : '')
+          + '<tr><td colspan="15" style="height:8px;background:#e8edf3;border-bottom:3px solid #1e3a5f"></td></tr>'
+      })()
+
+      + '<tr style="background:#1e3a5f;color:#a8c4e0;font-size:9px">'
+      + '<td style="padding:2px 6px;min-width:120px"></td><td></td>'
+      + '<td colspan="4" style="padding:2px 6px;text-align:center;border-left:2px solid #3d5c7a">ФАКТ</td>'
+      + '<td colspan="3" style="padding:2px 6px;text-align:center;border-left:2px solid #3d5c7a">Тек. месяц (' + curMon + ')</td>'
+      + '<td colspan="6" style="padding:2px 6px;text-align:center;border-left:2px solid #3d5c7a">&#9654; План</td>'
+      + '</tr>'
+      + '<tr style="background:#1e3a5f;color:#fff">'
+      + THl('Проект', ';width:1%')
+      + TH('Бюджет', ';color:#a8c4e0')
+      + TH(String(prevYear), SEP + ';color:#a8c4e0')
+      + TH(yearLabel)
+      + TH('Итого') + TH('Остаток')
+      + TH('Вне Бюджет', SEP) + TH('Бюджет') + TH('Факт')
+      + nextMonths.map(function(nm, i) {
+          var lbl = MS[nm.month-1] + (nm.year !== curYear ? ' \'' + String(nm.year).slice(2) : '');
+          if (i === 5) lbl += '+далее';
+          return TH(lbl, i === 0 ? SEP : '');
+        }).join('')
+      + '</tr>'
+      + '</thead>'
+      + '<tbody>'
+
+      // Начальный остаток на 01.01
+      + balOpenRow('ВСИП Банки', vSt - voSt, false)
+      + balOpenRow('ВСИП Прочие', voSt, false)
+      + balOpenRow('ТТ', tSt, false)
+      + balOpenRow('ИТОГО', tSt0, true)
+
+      // ДОХОДЫ
+      + sectionHdr('ДОХОДЫ', '#dce7f5', '#1e3a5f', '#c5cfe8')
+      + PROJECTS.filter(function(p) { return p !== 'Внепроектные расходы'; }).map(function(p) { return pRow(p, 'inc'); }).join('')
+      + totRow('ИТОГО ДОХОДЫ', ti)
+
+      // НДС с поступлений
+      + '<tr style="background:#fffbeb">'
+      + TDl('<em style="color:#92400e">НДС с поступлений</em>')
+      + TD(dash(), ';color:#9ca3af')
+      + TD(fmtK(vatD.in_25), SEP) + TD(fmtK(vatD.in_26))
+      + TD(fmtK(vatInTot, true))
+      + TD(fmtK(vatInOst))   // Остаток = плановый НДС от поступлений (НДС Прогноз, итог доходов)
+      + TD(dash(), SEP) + TD(fmtK(vatInCurPlan)) + TD(fmtK(vatD.in_cur))
+      + vatInPlan.map(function(v, i) { return TD(fmtK(v), i === 0 ? SEP : ''); }).join('')
+      + '</tr>'
+
+      // Поступления без НДС = Итого доходы - НДС
+      + '<tr style="background:#f0fdf4">'
+      + TDl('<strong style="color:#15803d">Поступления без НДС</strong>')
+      + TD(dash(), ';color:#9ca3af')
+      + TD(dash(), SEP) + TD(dash())
+      + TD(dash())
+      + TD(fmtK(ti.ost - vatInOst, true, true), (ti.ost - vatInOst) < 0 ? ';color:#dc2626' : '')  // Остаток доходов − плановый НДС
+      + TD(dash(), SEP) + TD(dash()) + TD(dash())
+      + vatInPlan.map(function(v, i) { return TD(fmtK(ti.plan[i] - v, true), i === 0 ? SEP : ''); }).join('')
+      + '</tr>'
+
+      // РАСХОДЫ
+      + sectionHdr('РАСХОДЫ', '#fae8e8', '#7f1d1d', '#fca5a5')
+      + sectionHdr('РАСХОДЫ ПО ПРОЕКТАМ', '#fdf2f2', '#991b1b', '#fecaca')
+      + PROJ_PROJECT.map(function(p) { return pRow(p, 'exp'); }).join('')
+      + totRow('Итого проектные расходы', tProj, '#fde8e8')
+      + offExpSection()
+      + epExpSection()
+      + totRow('ИТОГО РАСХОДЫ', te, '#fef2f2')
+
+      // НДС с выплат
+      + '<tr style="background:#fff7ed">'
+      + TDl('<em style="color:#9a3412">НДС с выплат</em>')
+      + TD(dash(), ';color:#9ca3af')
+      + TD(fmtK(vatD.out_25), SEP) + TD(fmtK(vatD.out_26))
+      + TD(fmtK(vatOutTot, true))
+      + TD(fmtK(vatOutOst))   // Остаток = плановый НДС от расходов (НДС Прогноз, итог расходов)
+      + TD(dash(), SEP) + TD(fmtK(vatOutCurPlan)) + TD(fmtK(vatD.out_cur))
+      + vatOutPlan.map(function(v, i) { return TD(fmtK(v), i === 0 ? SEP : ''); }).join('')
+      + '</tr>'
+
+      // Расходы без НДС = Итого расходы - НДС
+      + '<tr style="background:#fff0f0">'
+      + TDl('<strong style="color:#991b1b">Расходы без НДС</strong>')
+      + TD(dash(), ';color:#9ca3af')
+      + TD(dash(), SEP) + TD(dash())
+      + TD(dash())
+      + TD(fmtK(te.ost - vatOutOst, true, true), (te.ost - vatOutOst) < 0 ? ';color:#dc2626' : '')  // Остаток расходов − плановый НДС
+      + TD(dash(), SEP) + TD(dash()) + TD(dash())
+      + vatOutPlan.map(function(v, i) { return TD(fmtK(te.plan[i] - v, true), i === 0 ? SEP : ''); }).join('')
+      + '</tr>'
+
+      // Узкий разделитель
+      + '<tr><td colspan="15" style="height:4px;padding:0;background:#e8edf3;border:none"></td></tr>'
+
+      // НЕТТО: Приходы − Расходы (значения только в колонке «Остаток»)
+      + (function() {
+          var nOst = ti.ost - te.ost;               // с НДС = ИТОГО ДОХОДЫ − ИТОГО РАСХОДЫ
+          var vOst = vatInOst - vatOutOst;          // Ожидаемый НДС = НДС с поступлений − НДС с выплат
+          var wOst = nOst - vOst;                   // без НДС = Поступления без НДС − Расходы без НДС
+          if (sd && Math.abs(nOst - (sd.incOst - sd.expOst)) > 1)
+            console.warn('[Нетто] Остаток с НДС', Math.round(nOst), '≠ прогноз ДС', Math.round(sd.incOst - sd.expOst));
+          function nRow(label, v, bold, bg) {
+            return '<tr style="background:' + bg + '">'
+              + TDl(label)
+              + TD('') + TD('', SEP) + TD('') + TD('')
+              + TD(fmtK(v, bold, true), v < 0 ? ';color:#dc2626' : '')
+              + TD('', SEP) + TD('') + TD('')
+              + [0,1,2,3,4,5].map(function(i) { return TD('', i === 0 ? SEP : ''); }).join('')
+              + '</tr>';
+          }
+          return nRow('<strong style="color:#334155">Нетто ожидаемые Приходы/Расходы (с НДС)</strong>', nOst, true, '#f1f5f9')
+            + nRow('<em style="color:#475569">Ожидаемый НДС</em>', vOst, false, '#f8fafc')
+            + nRow('<strong style="color:#334155">Нетто ожидаемые Приходы/Расходы (без НДС)</strong>', wOst, true, '#f1f5f9');
+        })()
+
+      // ФИНАНСОВАЯ ДЕЯТЕЛЬНОСТЬ
+      + sectionHdr('ПОЛУЧЕНИЕ/ВЫДАЧА ЗАЙМОВ', '#f0f4ff', '#3730a3', '#c7d2fe')
+      + finLoanRow('Выдача/Выплата займов',    fin.skOut, finPlan ? finPlan.skOut.hE   : 0, finPlan ? finPlan.skOut.plan : null, finPlan ? finPlan.skOut.hEb : 0, finPlan ? finPlan.skOut.eb : 0)
+      + finLoanRow('Получение/Возврат займов', fin.skIn,  finPlan ? finPlan.skIn.hI    : 0, finPlan ? finPlan.skIn.plan  : null, finPlan ? finPlan.skIn.hEb  : 0, finPlan ? finPlan.skIn.eb  : 0)
+      + finRow('Процентные расходы', fin.int)
+      + finRow('Переводы между счетами', trNet)
+      + '<tr style="background:#e0e7ff">'
+      + TDl('<strong>Итого движение займов</strong>', BT)
+      + TD(fmtK(finNetB, true), ';color:#9ca3af' + BT)
+      + TD(fmtK(finNetF25, true), SEP + BT) + TD(fmtK(finNetF26, true), BT)
+      + TD(fmtK(finNetTot, true), BT)
+      + TD(fmtK(finNetOst, true, true), (finNetOst < 0 ? ';color:#dc2626' : '') + BT)
+      + TD(dash(), SEP + BT) + TD(fmtK(finNetPlanCur, true), BT) + TD(fmtK(finNetCur, true), BT)
+      + finNetPlan.map(function(v, i) { return TD(fmtK(v, true), (i === 0 ? SEP : '') + BT); }).join('')
+      + '</tr>'
+
+      // НДС по платежам текущего квартала / Корректировки НДС / Резерв
+      + ostOnlyRow('НДС по платежам текущего квартала', vatQFact, false, '')
+      + ostOnlyRow('Корректировки НДС', vatAdjQ, false, '')
+      + ostOnlyRow('<strong>Резерв выплат по завершенным проектам</strong>', reserveTbl, true, '#fefce8')
+      + '<tr><td colspan="15" style="height:10px;background:#fff;border:none"></td></tr>'
+
+      // Закрывающий остаток на текущую дату
+      + balCloseRow('ВСИП Банки', vEnd - voEnd, false)
+      + balCloseRow('ВСИП Прочие', voEnd, false)
+      + balCloseRow('ТТ', tEnd, false)
+      + balCloseRow('ИТОГО', tEnd0, true)
+
+      // Плановый остаток на конец периода
+      // Тек.мес.: tEnd0 + остаток план поступлений нетто - остаток план выплат нетто
+      // Плановые месяцы: остаток предыдущего + поступления нетто - выплаты нетто
+      + '<tr style="background:#dbeafe;font-size:10.5px">'
+      + '<td colspan="3" style="padding:2px 6px;border-bottom:1px solid #f0f0f0;white-space:nowrap;color:#1e40af"><strong>Плановый остаток на конец периода</strong></td>'
+      + TD(dash())
+      + TD(dash()) + TD(dash())
+      + TD(dash(), SEP) + TD(fmtBal(planBal_cur, true)) + TD(dash())
+      + planBal.map(function(v, i) { return TD(fmtBal(v, true), i === 0 ? SEP : ''); }).join('')
+      + '</tr>'
+
+      // КОНТРОЛЬНАЯ СУММА
+      + '<tr style="background:#1e3a5f">'
+      + TDl('<strong style="color:#fff">' + (cOk ? '&#10003; Контрольная сумма' : '&#9888; Контрольная сумма') + '</strong>', BT2)
+      + TD(dash(), BT2)
+      + TD(dash(), BL2 + BT2) + TD(dash(), BT2)
+      + TD('<strong style="color:' + (cOk ? '#6ee7b7' : '#fca5a5') + '">' + ctrlStr + '</strong>', BT2)
+      + TD(dash(), BT2)
+      + TD(dash(), BL2 + BT2) + TD(dash(), BT2) + TD(dash(), BT2)
+      + TD(dash(), BL2 + BT2) + TD(dash(), BT2) + TD(dash(), BT2)
+      + TD(dash(), BT2) + TD(dash(), BT2) + TD(dash(), BT2)
+      + '</tr>'
+
+      + '</tbody></table>';
+  }
+
+  // Загрузка
+  var loading = false;
+
+  // Инициализация датапикера: по умолчанию — сегодня
+  (function() {
+    var inp = document.getElementById('sel-date');
+    var now = new Date();
+    inp.value = now.getFullYear() + '-' + pad2(now.getMonth()+1) + '-' + pad2(now.getDate());
+    inp.max   = inp.value;  // нельзя выбрать будущую дату
+  })();
+
+  function load() {
+    if (loading) return;
+    loading = true;
+    var statusEl  = document.getElementById('status');
+    var contentEl = document.getElementById('content');
+
+    // Читаем выбранную дату (или сегодня, если поле пустое)
+    var selVal = document.getElementById('sel-date').value;
+    var selD   = selVal ? new Date(selVal + 'T00:00:00') : new Date();
+    var yr     = selD.getFullYear();
+    var mo     = selD.getMonth() + 1;
+    var today  = selD.getFullYear() + '-' + pad2(selD.getMonth()+1) + '-' + pad2(selD.getDate());
+
+    statusEl.textContent = '&#9679; загрузка...';
+    statusEl.style.color = '#d97706';
+    contentEl.innerHTML  = '<div style="padding:20px;text-align:center;color:#6b7280">&#8987; Загружаем данные...</div>';
+
+    var t0 = Date.now();
+    // Следующие 6 месяцев после текущего (не включая текущий), с переходом в следующий год
+    var nextMonths = [];
+    for (var i = 0; i < 6; i++) {
+      var nm = mo + 1 + i, ny = yr;
+      if (nm > 12) { nm -= 12; ny++; }
+      nextMonths.push({year: ny, month: nm});
+    }
+    // Загрузка в два этапа (как в Бюджет2): сначала лёгкие данные параллельно,
+    // потом transaction отдельно — чтобы не конкурировать за Aspro и не получать 502.
+    var _catMap, _planItems;
+    Promise.all([
+      fetchCategories().then(function(m) { _catMap = m; }),
+      fetchPlanMoney(yr).then(function(items) { _planItems = items; })
+    ])
+    .then(function() {
+      statusEl.textContent = '⬤ загрузка транзакций...';
+      statusEl.style.color = '#d97706';
+      return fetchAll('transaction');
+    })
+    .then(function(txns_) {
+      statusEl.textContent = '⬤ загрузка НДС...';
+      return Promise.all([
+        Promise.resolve(txns_),
+        fetchPls(yr).catch(function() { return []; }),
+        fetchAll('bank_account').catch(function() { return []; })
+      ]);
+    })
+    .then(function(results) {
+      var txns         = results[0];
+      var plsItems     = results[1];
+      var bankAccounts = results[2];
+      var catMap       = _catMap;
+      // Полный расчёт отчёта на дату dt. prevOnly=true — только сводка (_sd) для колонки
+      // «конец прошлого месяца»: тот же алгоритм, что и отчёт, построенный на эту дату.
+      function runAt(today, yr, mo, nextMonths, prevOnly) {
+      var planItems    = _planItems;
+      _pmLoanCat = {};
+      planItems.forEach(function(i) { if (LOAN_CATS[catMap[i.category_id] || '']) _pmLoanCat[i.id] = i.category_id; });
+      // Внебюджетный лимит (счёт 150): учитываются только плановые платежи по месяц отчёта включительно;
+      // внебюджетные платежи следующих месяцев в отчёт не входят (прошлые месяцы отсекаются в расчётах ниже).
+      var _curYMeb = yr * 100 + mo;
+      planItems = planItems.filter(function(i) {
+        if (i.org_account_id !== 150) return true;
+        var d = i.plan_paid_date || '';
+        return (parseInt(d.slice(0, 4)) * 100 + parseInt(d.slice(5, 7))) <= _curYMeb;
+      });
+      // Плановые строки на дату отчёта (те же правила, что в Бюджет2 / «Исполнении договоров»):
+      // «Перенос± ММ.ГГГГ» / «КБ± ММ.ГГГГ» — только в отчётах на месяц решения ММ.ГГГГ и позже.
+      // (Отбор по дате создания строки не применяется: при переносе бюджета между строками уменьшение старой
+      //  строки по дате создания не восстановить, и прошлый отчёт показывал ложный рост бюджета.)
+      var _chgRe = /^\s*(перенос|кб)\s*[+\-\u2212\u2013]?\s*(\d{1,2})\.(\d{4})/i;
+      var _nowD = new Date(), _clD = new Date(_nowD.getFullYear(), _nowD.getMonth(), 0);
+      var _closingEnd = _clD.getFullYear() + '-' + pad2(_clD.getMonth() + 1) + '-' + pad2(_clD.getDate());
+      var _byCreated = today < _closingEnd;
+      planItems = planItems.filter(function(i) {
+        var m = _chgRe.exec(i.name || '');
+        if (m) return (+m[3] * 100 + +m[2]) <= _curYMeb;
+        return true;
+      });
+      rebuildProjMap(txns, planItems, yr);  // динамическая группировка проектов
+      var factResult  = calcFact(txns, catMap, yr, mo, today, bankAccounts);
+      var planResult  = calcPlan(planItems, yr, mo, nextMonths, catMap);
+      var vat         = calcVat(plsItems, yr, mo);
+      var pm          = planResult.pm;
+      var offBrkPlan  = planResult.offBrkPlan;
+      var epBrkPlan   = planResult.epBrkPlan;
+      var finPlan     = planResult.finPlan;
+      var vf = calcVatForecast(txns, planItems, plsItems, catMap, yr, mo, today);
+
+      // ── Сводная карточка: вычисление данных ─────────────────────────────
+      var _acc = factResult.acc;
+      var _fin = factResult.fin;
+
+      // Остаток бюджета по доходам/расходам (логика totals())
+      // projList — необязательный список проектов (по умолчанию все PROJECTS)
+      function _sumOst(type, projList) {
+        var tot = 0;
+        (projList || PROJECTS).forEach(function(p) {
+          var d = pm[p], a = _acc[p];
+          if (!d || !a) return;
+          var b = type === 'inc'
+            ? a.i25 + (a.i26 - a.iCur) + d.bi_plan
+            : a.e25 + (a.e26 - a.eCur) + d.be_plan;
+          var planPart = type === 'inc' ? d.bi_plan : d.be_plan;
+          var eb   = type === 'inc' ? (d.bi_eb || 0) : (d.be_eb || 0);
+          var pFact = type === 'inc' ? a.i25 + a.i26 : a.e25 + a.e26;
+          tot += (b + eb === 0 || (!planPart && !eb)) ? 0 : b + eb - pFact;
+        });
+        return tot;
+      }
+      // Доходы — без внепроектных; расходы — с нетто внепроектных (расходы − доходы проекта 35)
+      var _EP = 'Внепроектные расходы';
+      var _projNoEP = PROJECTS.filter(function(p) { return p !== _EP; });
+      var _epIncOst = _sumOst('inc', [_EP]);
+      var _incOst = _sumOst('inc', _projNoEP);
+      var _expOst = _sumOst('exp') - _epIncOst + (vf ? (vf.vfEbExpAdj || 0) : 0);
+
+      // finNetOst (аналог buildTable)
+      var _fp = finPlan || {skIn:{hI:0,plan:[0,0,0,0,0,0]},skOut:{hE:0,plan:[0,0,0,0,0,0]}};
+      var _skInPS  = _fp.skIn.plan.reduce(function(s,v){return s+v;},0);
+      var _skInB   = _fin.skIn.f25  + (_fin.skIn.f26  - _fin.skIn.fCur)  + _fp.skIn.hI  + _skInPS;
+      var _skInEb  = _fp.skIn.eb || 0, _skOutEb = _fp.skOut.eb || 0;   // внебюджетные займы (в базе на начало месяца не учитываются)
+      var _skInO   = (_skInB + _skInEb === 0 || (!_fp.skIn.hI  && !_skInPS && !_skInEb))  ? 0 : _skInB + _skInEb - (_fin.skIn.f25  + _fin.skIn.f26);
+      var _skOutPS = _fp.skOut.plan.reduce(function(s,v){return s+v;},0);
+      var _skOutB  = _fin.skOut.f25 + (_fin.skOut.f26 - _fin.skOut.fCur) + _fp.skOut.hE + _skOutPS;
+      var _skOutO  = (_skOutB + _skOutEb === 0 || (!_fp.skOut.hE && !_skOutPS && !_skOutEb)) ? 0 : _skOutB + _skOutEb - (_fin.skOut.f25 + _fin.skOut.f26);
+      var _finNetOst = _skInO - _skOutO;
+
+      // Изменение резерва: превышение факта тек.месяца над планом тек.месяца
+      var _rezInc = 0, _rezExp = 0;
+      PROJECTS.forEach(function(p) {
+        var a = _acc[p], d = pm[p];
+        _rezInc += Math.max(0, (a.iCur || 0) - (d.hI || 0));
+        _rezExp += Math.max(0, (a.eCur || 0) - (d.hE || 0));
+      });
+
+      var _cashBal = factResult.vEnd + factResult.tEnd;
+
+      // ── DEBUG: компоненты expOst и cashBal (удалить после диагностики) ──
+      (function() {
+        var _dbSumOst = _sumOst('exp');
+        var _dbEbAdj  = vf ? (vf.vfEbExpAdj || 0) : 0;
+        var _dbExpOst = _dbSumOst + _dbEbAdj;
+        var _dbProj   = {};
+        PROJECTS.forEach(function(p) {
+          var d = pm[p], a = _acc[p];
+          var bePlan = d.be_plan || 0, beEb = d.be_eb || 0, eCur = a.eCur || 0;
+          var e26 = a.e26 || 0, e25 = a.e25 || 0;
+          var planPart = bePlan, eb = beEb;
+          var b = e25 + (e26 - eCur) + bePlan;
+          var pFact = e25 + e26;
+          var contrib = (b + eb === 0 || (!planPart && !eb)) ? 0 : b + eb - pFact;
+          _dbProj[p] = { bePlan: bePlan, beEb: beEb, eCur: eCur, e26: e26, contrib: Math.round(contrib) };
+        });
+        console.log('DEBUG expOst', {
+          sumOst:     Math.round(_dbSumOst),
+          vfEbExpAdj: Math.round(_dbEbAdj),
+          expOst:     Math.round(_dbExpOst),
+          cashBal:    Math.round(_cashBal),
+          vEnd:       Math.round(factResult.vEnd),
+          tEnd:       Math.round(factResult.tEnd),
+          projects:   _dbProj
+        });
+      })();
+      // ── END DEBUG ──
+
+      // НДС факт/план — из нижней таблицы (остаток × ставка). Вычисляем заранее для карточки.
+      var SM_PID = 28;   // Проект СМ
+      var _ebPmIds = {};
+      (planItems || []).forEach(function(i) { if (i.org_account_id === 150 && i.id) _ebPmIds[i.id] = true; });
+      // ── СМР: факт тек. месяца по проектам (кроме внебюджетных) с разбивкой по фактическому НДС ──
+      // Используется и в прогнозе НДС (резерв), и в строке «Разница в плановом НДС от СМР» — единая методика.
+      var _smrF = (function() {
+        var _curYM = yr * 100 + mo;
+        function _ym(d) { return parseInt(d.slice(0,4)) * 100 + parseInt(d.slice(5,7)); }
+        function _key(pmId, pid, dt) { return (+pmId > 0) ? ('pm' + pmId + ':' + dt) : ('pr' + pid + ':' + dt); }
+        function _prj(pid) { return PID_MAP[pid] || ('pid ' + pid); }
+        var G = {}, byRef = {}, byKey = {}, ebPaid5 = {};
+        txns.forEach(function(tx) {
+          var dt = tx.date || '';
+          if (dt.length < 10 || _ym(dt) !== _curYM) return;
+          if (today && dt > today) return;
+          var amt = parseFloat(tx.outcome) || 0;
+          if (!amt) return;
+          var cn = catMap[tx.category_id] || '';
+          if (!/^смр/i.test(cn)) return;
+          var pj = _prj(+tx.project_id);
+          if (+tx.plan_money_id > 0 && _ebPmIds[tx.plan_money_id]) {      // внебюджетные — отдельно
+            if (cn.toLowerCase().indexOf('без ндс') < 0) ebPaid5[pj] = (ebPaid5[pj] || 0) + amt;
+            return;
+          }
+          var gid = (+tx.reference_id > 0) ? ('r' + tx.reference_id) : ('k' + _key(tx.plan_money_id, tx.project_id, dt));
+          if (G[gid]) G[gid].amt += amt; else G[gid] = {pj: pj, amt: amt, vat: 0};
+          if (+tx.reference_id > 0) byRef[tx.reference_id] = gid; else byKey[_key(tx.plan_money_id, tx.project_id, dt)] = gid;
+        });
+        (plsItems || []).forEach(function(p) {
+          if (p.category_id !== 3144 || p.project_id === 27) return;
+          var dt = p.date || '';
+          if (dt.length < 10 || _ym(dt) !== _curYM) return;
+          if (today && dt > today) return;
+          var gid = (+p.reference_id > 0 && byRef[p.reference_id]) || byKey[_key(p.plan_money_id, p.project_id, dt)];
+          if (gid) G[gid].vat += (parseFloat(p.outcome) || 0) - (parseFloat(p.income) || 0);
+        });
+        // План0 — статьи «СМР … без НДС» на Бюджетном лимите (36), тек. месяц и далее (как остаток бюджета в pm)
+        var p0 = {};
+        (planItems || []).forEach(function(item) {
+          if (item.type !== 40 || item.org_account_id !== 36) return;
+          var dt = item.plan_paid_date || '';
+          if (dt.length < 7 || _ym(dt) < _curYM) return;
+          var cn = (catMap[item.category_id] || '').toLowerCase();
+          if (!/^смр/.test(cn) || cn.indexOf('без ндс') < 0) return;
+          var pj = PID_MAP[item.project_id]; if (!pj) return;
+          p0[pj] = (p0[pj] || 0) + (parseFloat(item.total) || 0);
+        });
+        // План текущего месяца: с НДС (p5c) и без НДС (p0c) — для распределения факта внутри месяца
+        var p5c = {}, p0c = {};
+        (planItems || []).forEach(function(item) {
+          if (item.type !== 40 || item.org_account_id !== 36) return;
+          var dt = item.plan_paid_date || '';
+          if (dt.length < 7 || _ym(dt) !== _curYM) return;
+          var pj = PID_MAP[item.project_id]; if (!pj) return;
+          var cn = catMap[item.category_id] || '', lc = cn.toLowerCase(), v = parseFloat(item.total) || 0;
+          if (expSubType(cn) === 'smr') p5c[pj] = (p5c[pj] || 0) + v;
+          else if (/^смр/.test(lc) && lc.indexOf('без ндс') >= 0) p0c[pj] = (p0c[pj] || 0) + v;
+        });
+        var P = {};
+        Object.keys(G).forEach(function(gid) {
+          var g = G[gid], x = P[g.pj] || (P[g.pj] = {fVat: 0, f0: 0, vat: 0});
+          x.vat += g.vat;
+          if (Math.abs(g.vat) >= 1) x.fVat += g.amt; else x.f0 += g.amt;
+        });
+        // Остаток бюджета СМР с НДС (без минусов): факт с НДС закрывает План5, факт без НДС — План0, превышение — другую статью.
+        // Распределение факта СМР по месяцам: сначала план своего (текущего) месяца, превышение одной статьи
+        // закрывает другую статью того же месяца, и только остаток уходит в будущие месяцы.
+        // Иначе на конец месяца превышение «СМР с НДС» съедает будущий план с НДС, а после смены месяца
+        // (прошлые строки выпадают) это вычитание пропадает и плановый НДС «прыгает».
+        function _alloc5(p5, p0, p5c, p0c, fVat, f0) {
+          var a5 = p5c, a0 = p0c, b5 = p5 - p5c, b0 = p0 - p0c;
+          var r5 = fVat - Math.min(fVat, Math.max(0, a5)); a5 -= (fVat - r5);
+          var r0 = f0 - Math.min(f0, Math.max(0, a0));     a0 -= (f0 - r0);
+          var x = Math.min(r5, Math.max(0, a0)); r5 -= x;  a0 -= x;   // превышение с НДС → план без НДС этого месяца
+          var y = Math.min(r0, Math.max(0, a5)); r0 -= y;  a5 -= y;   // превышение без НДС → план с НДС этого месяца
+          var z = Math.min(r5, Math.max(0, b5)); b5 -= z;            // остаток с НДС → будущий план с НДС
+          var w = Math.min(r0, Math.max(0, b0)); r0 -= w;            // остаток без НДС → будущий план без НДС,
+          b5 -= r0;                                                   //   сверх него — будущий план с НДС
+          return Math.max(0, a5 + b5);
+        }
+        function rem5(pj) {
+          var x = P[pj] || {fVat: 0, f0: 0}, p5 = (pm[pj] && pm[pj].bePlanByType && pm[pj].bePlanByType.smr) || 0, q0 = p0[pj] || 0;
+          return _alloc5(p5, q0, p5c[pj] || 0, p0c[pj] || 0, x.fVat, x.f0);
+        }
+        function ebRem5(pj) {
+          var e = (pm[pj] && pm[pj].beEbByType && pm[pj].beEbByType.smr) || 0;
+          return Math.max(0, e - (ebPaid5[pj] || 0));
+        }
+        return {P: P, p0: p0, rem5: rem5, ebRem5: ebRem5};
+      })();
+      var _vat2 = buildVatForecastTable2(vf, pm, factResult, offBrkPlan, epBrkPlan, false, _smrF);
+      var _vF   = _vat2.vatFact;
+
+      // База: конец предыдущего месяца — полный расчёт отчёта на эту дату (runAt(..., prevOnly)),
+      // то есть те же правила, что в отчёте, построенном на последний день прошлого месяца
+      // (внебюджет до месяца отчёта, переносы/КБ по месяцу решения, план/факт текущего месяца, СМР rem5).
+      var _sdPrev = _prevSd;
+
+      var _vP = _vat2.vatPlan;
+
+      var _sd = {
+        dateStr:     today.slice(8,10) + '.' + today.slice(5,7) + '.' + today.slice(0,4),
+        cashBalance: _cashBal,
+        incOst:      _incOst,
+        expOst:      _expOst,
+        finOst:      _finNetOst,
+        vatFact:     _vF,
+        vatPlan:     _vP,
+        incVatProg:  _vat2.incVatProg || 0,
+        expVatProg:  _vat2.expVatProg || 0,
+        balVsip:     factResult.vEnd,
+        balVsipOth:  factResult.voEnd || 0,
+        balTT:       factResult.tEnd,
+        reserve:     -(_cashBal + _incOst - _expOst + _finNetOst + _vF + _vP)
+      };
+      if (prevOnly) return _sd;
+      // ────────────────────────────────────────────────────────────────────
+
+      // Разница в плановом НДС от материалов:
+      //   Σ(материальные транзакции тек. месяца × 22/122) − Σ(фактический НДС из PLS 3144 по этим транзакциям)
+      // Не включаются: внебюджетные транзакции (plan_money на счёте Внебюджетный лимит, org_account_id=150)
+      //                и транзакции Проекта СМ (project_id=28) — для него отдельная строка «НДС от Проекта СМ».
+      // Привязка PLS → транзакция: plan_money_id + дата (reference_id PLS НЕ равен id транзакции).
+      // Если у транзакции/PLS plan_money_id = 0 — запасной ключ: проект + дата.
+      var _matVatDiff = (function() {
+        var _curYM = yr * 100 + mo;
+        function _ym(d) { return parseInt(d.slice(0,4)) * 100 + parseInt(d.slice(5,7)); }
+        function _key(pmId, pid, dt) { return (+pmId > 0) ? ('pm' + pmId + ':' + dt) : ('pr' + pid + ':' + dt); }
+        // Шаг 1: материальные расходы тек. месяца → расчётный НДС и множество ключей
+        var _calcVat = 0, _keys = {};
+        txns.forEach(function(tx) {
+          var dt = tx.date || '';
+          if (dt.length < 10 || _ym(dt) !== _curYM) return;
+          if (today && dt > today) return;
+          var expAmt = parseFloat(tx.outcome) || 0;
+          if (!expAmt) return;
+          var catName = catMap[tx.category_id] || '';
+          if (!/^мат/i.test(catName)) return;   // только Материал*/Мат*/мат* категории
+          if (+tx.project_id === SM_PID) return;          // Проект СМ — отдельной строкой
+          if (+tx.plan_money_id > 0 && _ebPmIds[tx.plan_money_id]) return;  // внебюджетные транзакции
+          _calcVat += expAmt * 22 / 122;
+          _keys[_key(tx.plan_money_id, tx.project_id, dt)] = 1;
+        });
+        // Шаг 2: фактический НДС — PLS 3144 тек. месяца с тем же ключом (каждая PLS-запись учитывается один раз)
+        var _factVat = 0;
+        (plsItems || []).forEach(function(p) {
+          if (p.category_id !== 3144) return;
+          if (p.project_id === 27) return;          // исключаем переводы ВСИП↔ТТ
+          if (+p.project_id === SM_PID) return;     // Проект СМ — отдельной строкой
+          var dt = p.date || '';
+          if (dt.length < 10 || _ym(dt) !== _curYM) return;
+          if (today && dt > today) return;
+          if (!_keys[_key(p.plan_money_id, p.project_id, dt)]) return;
+          _factVat += (parseFloat(p.outcome) || 0) - (parseFloat(p.income) || 0);
+        });
+        return Math.round(_calcVat - _factVat);
+      })();
+      // Разница в плановом НДС от СМР — та же методика, что в прогнозе НДС (резерв):
+      //   План5 = остаток бюджета по статьям СМР с НДС (Бюджетный лимит, тек. месяц и далее), План0 — по статьям «без НДС».
+      //   Факт тек. месяца (кроме внебюджетных) делится по фактическому НДС: Ф_НДС (22%/5%) и Ф_0 (без НДС).
+      //   Ф_НДС закрывает План5, Ф_0 — План0; превышение одной статьи уменьшает другую; остаток не ниже 0.
+      //   Поправка = фактический НДС − (План5 − остаток План5) × 5/105.
+      var _smrParts = {list: []};
+      var _smrVatDiff = (function() {
+        function _f(v) { return new Intl.NumberFormat('ru-RU').format(Math.round(v || 0)); }
+        var tot = 0;
+        Object.keys(_smrF.P).sort(function(x, y) { return x.localeCompare(y, 'ru'); }).forEach(function(pj) {
+          var x = _smrF.P[pj];
+          var p5 = (pm[pj] && pm[pj].bePlanByType && pm[pj].bePlanByType.smr) || 0, q0 = _smrF.p0[pj] || 0;
+          var used = p5 - _smrF.rem5(pj);
+          var d = x.vat - used * 5 / 105;
+          tot += d;
+          if (Math.round(d) !== 0)
+            _smrParts.list.push(pj + ': НДС факт ' + _f(x.vat) + ' − min(план5 ' + _f(p5) + '; факт с НДС ' + _f(x.fVat)
+              + ' + max(0; факт без НДС ' + _f(x.f0) + ' − план0 ' + _f(q0) + ')) × 5/105 = ' + _f(d));
+        });
+        return Math.round(tot);
+      })();
+      // Разница в прочем НДС:
+      //   1) Проект СМ (project_id=28) — весь НДС фактических транзакций тек. месяца (PLS): от расходов «+», от доходов «−»;
+      //   2) НДС от офисных расходов — фактический НДС тек. месяца по офису (как в прогнозе НДС; плановая ставка офиса 0%),
+      //      кроме внебюджетных позиций (их НДС уже в строках внебюджета).
+      var _smVat = {exp: 0, inc: 0, off: 0};
+      (function() {
+        var _curYM = yr * 100 + mo;
+        (plsItems || []).forEach(function(p) {
+          if (+p.project_id !== SM_PID) return;
+          if (p.category_id !== 3144 && p.category_id !== 3147) return;
+          var dt = p.date || '';
+          if (dt.length < 10 || (parseInt(dt.slice(0,4)) * 100 + parseInt(dt.slice(5,7))) !== _curYM) return;
+          if (today && dt > today) return;
+          if (p.category_id === 3144) _smVat.exp += (parseFloat(p.outcome) || 0) - (parseFloat(p.income) || 0);
+          else                        _smVat.inc += (parseFloat(p.income) || 0) - (parseFloat(p.outcome) || 0);
+        });
+        _smVat.exp = Math.round(_smVat.exp); _smVat.inc = Math.round(_smVat.inc);
+        // Офис: факт НДС текущего месяца из прогноза НДС (vatOutOffBySub)
+        var off = 0;
+        ((vf && vf.data) || []).forEach(function(c) {
+          if (!c.isCurrent) return;
+          Object.keys(c.vatOutOffBySub || {}).forEach(function(k) { off += c.vatOutOffBySub[k] || 0; });
+        });
+        // минус НДС по внебюджетным офисным позициям (показан во внебюджете)
+        var ebMap = (vf && vf.ebPmVatMap) || {};
+        (planItems || []).forEach(function(i) {
+          if (i.org_account_id !== 150 || i.type !== 40 || !OXR_PIDS[i.project_id]) return;
+          var dt = i.plan_paid_date || '';
+          if (dt.length < 7 || (parseInt(dt.slice(0,4)) * 100 + parseInt(dt.slice(5,7))) < _curYM) return;
+          off -= ebMap[i.id] || 0;
+        });
+        _smVat.off = Math.round(off);
+      })();
+      // НДС от переносов бюджета: «Перенос± ММ.ГГГГ» с месяцем решения = месяцу отчёта (бюджетный лимит, расходы).
+      var _trVat = (function() {
+        var curYM = yr * 100 + mo, tot = 0, list = [];
+        var re = /^\s*перенос\s*[+\-\u2212\u2013]?\s*(\d{1,2})\.(\d{4})/i;
+        function _f(v) { return new Intl.NumberFormat('ru-RU').format(Math.round(v || 0)); }
+        (planItems || []).forEach(function(i) {
+          var m = re.exec(i.name || '');
+          if (!m || (+m[2] * 100 + +m[1]) !== curYM) return;
+          if (i.type !== 40 || i.org_account_id !== 36) return;
+          var cn = catMap[i.category_id] || '', st = expSubType(cn);
+          var rate = st === 'mat' ? 22/122 : (st === 'smr' ? 5/105 : (getExpCatType(cn) === 'ret' ? 22/122 : 0));
+          var amt = parseFloat(i.total) || 0, v = amt * rate;
+          tot += v;
+          list.push((PID_MAP[i.project_id] || ('pid ' + i.project_id)) + ': ' + (i.name || '') + ' · ' + cn + ' ' + _f(amt)
+            + (rate ? ' × ' + (st === 'smr' ? '5/105' : '22/122') + ' = ' + _f(v) : ' · без НДС'));
+        });
+        return {sum: Math.round(tot), list: list};
+      })();
+      var _ebHtml = buildEbDetails(planItems, catMap, yr, mo, vf ? vf.effRates : {}, vf ? vf.ebPmVatMap : {}, vf ? vf.paidPmIds : {}, vf ? vf.paidPmAmts : {}, _matVatDiff, _smrVatDiff, _smrParts, vf ? vf.paidPmOuts : {}, _smVat, _trVat);
+      contentEl.innerHTML = buildTable(factResult, pm, yr, mo, nextMonths, offBrkPlan, epBrkPlan, vat, finPlan, vf, today, _sd, _sdPrev, _ebHtml)
+        + _vat2.html;
+      var elapsed = ((Date.now() - t0) / 1000).toFixed(0);
+      statusEl.innerHTML = '&#9679; live · ' + today.slice(8,10) + '.' + today.slice(5,7) + '.' + today.slice(0,4) + ' · ' + txns.length + ' тр. · ' + elapsed + 'с';
+      statusEl.style.color = '#059669';
+      loading = false;
+      }   // end runAt
+
+      // Конец прошлого месяца: отдельный полный прогон (только сводка), затем основной отчёт.
+      // Порядок важен: rebuildProjMap() меняет глобальные PROJECTS/PID_MAP — основной прогон идёт последним.
+      var _pe = new Date(today + 'T00:00:00'); _pe.setDate(1); _pe.setDate(0);
+      var _pyr = _pe.getFullYear(), _pmo = _pe.getMonth() + 1;
+      var _peStr = _pyr + '-' + pad2(_pmo) + '-' + pad2(_pe.getDate());
+      var _pNext = [];
+      for (var _k = 0; _k < 6; _k++) {
+        var _nm = _pmo + 1 + _k, _ny = _pyr;
+        if (_nm > 12) { _nm -= 12; _ny++; }
+        _pNext.push({year: _ny, month: _nm});
+      }
+      var _prevSd = null;
+      try { _prevSd = runAt(_peStr, _pyr, _pmo, _pNext, true); }
+      catch (e) { console.warn('[prev month-end]', e); _prevSd = null; }
+      runAt(today, yr, mo, nextMonths, false);
+    }).catch(function(err) {
+      contentEl.innerHTML = '<div style="padding:16px;color:#dc2626">&#10060; Ошибка: ' + err.message + '</div>';
+      statusEl.textContent = '&#9679; ошибка';
+      statusEl.style.color = '#dc2626';
+      loading = false;
+    });
+  }
+
+  document.getElementById('sel-date').addEventListener('change', function() {
+    loading = false;
+    load();
+  });
+
+  document.getElementById('refresh-btn').addEventListener('click', function() {
+    loading = false;
+    load();
+  });
+
+  load();
+})();
+</script>
+</body>
+</html>
