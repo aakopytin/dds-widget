@@ -83,6 +83,9 @@ const server = http.createServer(async function (req, res) {
     const path = normalize(url.pathname);
     console.log('[dds] ' + req.method + ' ' + url.pathname + ' host=' + (req.headers['host'] || '-'));
 
+    // Страницы не кешируем: после деплоя должна отдаваться свежая версия
+    if (path.indexOf('/api/') !== 0) res.setHeader('Cache-Control', 'no-store');
+
     const route = handlerFor(path);
     if (!route) {
       res.statusCode = 404;
