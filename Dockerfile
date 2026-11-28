@@ -6,6 +6,7 @@ WORKDIR /app
 COPY package.json ./
 COPY api ./api
 COPY widgets ./widgets
+COPY sources ./sources
 COPY server.js ./
 
 ENV NODE_ENV=production

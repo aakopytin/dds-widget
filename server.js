@@ -16,15 +16,25 @@ const widget = require('./api/dds.js');
 const dataProxy = require('./api/data.js');
 const vatWidget = require('./widgets/vat.js');
 const vatLegacy = require('./widgets/vat-legacy.js');
+const budget1 = require('./widgets/budget1.js');
+const budget2 = require('./widgets/budget2.js');
+const contracts = require('./widgets/contracts.js');
+const pls3144 = require('./api/pls3144.js');
+const snapshot = require('./sources/budget-widget/api/snapshot.js');
 
 const ROUTES = {
   '/api/data': dataProxy,
+  '/api/pls3144': pls3144,
+  '/api/snapshot': snapshot,
   '/api/dds': widget,
   '/api/index': widget,
   '/': widget,
   '/dds': widget,
   '/vat': vatWidget,
   '/vat-old': vatLegacy,
+  '/budget': budget1,
+  '/budget2': budget2,
+  '/contracts': contracts,
 };
 
 function handlerFor(pathname) {
