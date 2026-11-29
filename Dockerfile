@@ -5,6 +5,7 @@ WORKDIR /app
 # Зависимостей нет — копируем только код
 COPY package.json ./
 COPY api ./api
+COPY lib ./lib
 COPY widgets ./widgets
 COPY sources ./sources
 COPY server.js ./

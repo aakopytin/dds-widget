@@ -20,7 +20,7 @@ const budget1 = require('./widgets/budget1.js');
 const budget2 = require('./widgets/budget2.js');
 const contracts = require('./widgets/contracts.js');
 const pls3144 = require('./api/pls3144.js');
-const snapshot = require('./sources/budget-widget/api/snapshot.js');
+const snapshot = require('./api/snapshot.js');
 
 const ROUTES = {
   '/api/data': dataProxy,
