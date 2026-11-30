@@ -2997,7 +2997,9 @@ function _snapApply(endDate, prevEnd, curKP, prevKP, prevHtml) {
     var at = new Date(snap.savedAt);
     var atStr = ('0' + at.getDate()).slice(-2) + '.' + ('0' + (at.getMonth() + 1)).slice(-2) + '.' + at.getFullYear()
       + ' ' + ('0' + at.getHours()).slice(-2) + ':' + ('0' + at.getMinutes()).slice(-2);
-    bar.innerHTML = '&#128274; Отчёт на ' + pStr + ' зафиксирован ' + atStr + '; сравнение — с зафиксированными цифрами.';
+    bar.innerHTML = '&#128274; Отчёт на ' + pStr + ' зафиксирован ' + atStr
+      + (snap.hash ? ' · sha256 ' + String(snap.hash).slice(0, 12) + '…' : '')
+      + '; сравнение — с зафиксированными цифрами.';
     var cb = document.getElementById('chg-box'), pb = document.getElementById('prev-box');
     if (cb) cb.innerHTML = renderChanges(curKP, snap.kp, prevEnd, 'Отчёт зафиксирован ' + atStr + '.', window.__chgLines, window.__bigEv);
     if (pb && snap.html) pb.innerHTML = snap.html;
