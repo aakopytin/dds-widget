@@ -684,22 +684,26 @@ function loadBudget(){
     // Офис (24 — ВСИП офис, 26 — ТТ офис): дополнительно внебюджет (счёт 150) отдельной колонкой
     var isOff=(proj===24||proj===26);
     var bud={},eb={};
+    // «Перенос−» и «КБ−» в Аспро хранятся с положительной суммой: знак задан в названии.
+    // Без разбора знака «Перенос−» увеличивал бюджет вместо уменьшения.
+    function planSigned(p){
+      var t=parseFloat(p.total)||0;
+      var m=/^\s*(перенос|кб)\s*([+\-−–—])/i.exec(p.name||"");
+      if(m) return m[2]==="+"?Math.abs(t):-Math.abs(t);
+      return t;
+    }
     plans.forEach(function(p){
-      var acc=parseInt(p.org_account_id);
-      if(isOff&&acc===150){
-        if((parseInt(p.project_id)||0)!==proj||parseInt(p.type)!==40)return;
-        var pdE=p.plan_paid_date||"";if(pdE<ms||pdE>me)return;
-        var cE=parseInt(p.category_id);eb[cE]=(eb[cE]||0)+(parseFloat(p.total)||0);return;
-      }
-      if(acc!==36)return;
-      var ppid=parseInt(p.project_id)||0;
-      var pgp=(ppid&&PG[ppid])?PG[ppid]:ppid;
-      if(pgp!==proj)return;
       if(parseInt(p.type)!==40)return;
-      var pd=p.plan_paid_date||"";
-      if(pd<ms||pd>me)return;
+      var pd=p.plan_paid_date||"";if(pd<ms||pd>me)return;
+      var pid=parseInt(p.project_id)||0;
+      var gp=(pid&&PG[pid])?PG[pid]:pid;
+      if(gp!==proj)return;
+      var acc=parseInt(p.org_account_id);
       var cid=parseInt(p.category_id);
-      bud[cid]=(bud[cid]||0)+(parseFloat(p.total)||0);
+      var total=planSigned(p);
+      if(acc===36){ bud[cid]=(bud[cid]||0)+total; return; }
+      // Внебюджетные расходы (счёт 150) увеличивают бюджет проекта
+      if(acc===150){ eb[cid]=(eb[cid]||0)+total; return; }
     });
     // Факт: из кэша основного load() — с той же PG-логикой что и в верхней таблице
     var fct={};
@@ -768,13 +772,14 @@ function loadBudget(){
       var sB=0,sF=0,sE=0,rows="";
       cids.forEach(function(cid){
         var b=bud[cid]||0,f=fct[cid]||0,e=eb[cid]||0;
+        if(!isOff){ b+=e; e=0; }   // внебюджет увеличивает бюджет проекта
         sB+=b;sF+=f;sE+=e;
         rows+=row((cMap[cid]&&cMap[cid].name)||("кат."+cid),b,f,14,false,"",e);
       });
       return row(lbl,sB,sF,4,true,"#eff6ff",sE)+rows+row("Итого: "+lbl,sB,sF,4,false,"#f3f4f6",sE);
     }
     var tB=0,tF=0,tE=0;
-    Object.keys(eb).forEach(function(k){tE+=eb[k]||0;});
+    Object.keys(eb).forEach(function(k){ if(isOff) tE+=eb[k]||0; });   // внебюджет — отдельной колонкой только у офиса
     var body;
     if(isOff){
       var ORD={tax:2,fin:3,oth:1};
@@ -782,6 +787,7 @@ function loadBudget(){
       body=offOrder.map(function(k){offSec[k].cids.sort(byNm);return section(offSec[k].cids,offSec[k].lbl);}).join("");
     }else body=section(gMat,"Материалы")+section(gSmr,"СМР")+section(gOth,"Прочие");
     Object.keys(bud).forEach(function(k){tB+=bud[k]||0;});
+    if(!isOff)Object.keys(eb).forEach(function(k){tB+=eb[k]||0;});   // внебюджет входит в бюджет проекта
     Object.keys(fct).forEach(function(k){tF+=fct[k]||0;});
     var html="<table style='width:100%;border-collapse:collapse;border:1px solid #e5e7eb'>"
       +"<thead><tr style='background:#f8f9fd;border-bottom:2px solid #e5e7eb'>"
