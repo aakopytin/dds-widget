@@ -174,6 +174,13 @@
     PROJECTS = newProjects;
   }
 
+  function projLabel(pid) {
+    // Проект 28 («Проект СМ») — технический: в PROJ_SHORT_NAMES его нет, поэтому
+    // без этой ветки его НДС-строки падали в корзину «Прочие проекты ИКП».
+    if (+pid === 28) return 'Проект СМ';
+    return PID_MAP[pid] || 'Прочие проекты ИКП';
+  }
+
   // Категории, исключаемые из секций ДОХОДЫ/РАСХОДЫ
   var SKIP = {
     'Перевод между счетами (поступление)': 1,
@@ -1151,7 +1158,7 @@
       var periodDate = plsPeriodDate(p);
       if (periodDate.length < 7) return;
       var pYM = parseInt(periodDate.slice(0, 4)) * 100 + parseInt(periodDate.slice(5, 7));
-      var pn = PID_MAP[p.project_id] || 'Прочие проекты ИКП';
+      var pn = projLabel(p.project_id);
       for (var ci = 0; ci < 9; ci++) {
         if (cols[ci].ym === pYM && (data[ci].isPast || data[ci].isCurrent)) {
           if (today && p.date > today) break;  // as-of: запись введена не позже даты отчёта (в любом месяце — НДС из оплат после даты отчёта, отнесённый по дате плана в прошлый месяц, не должен попадать в базу)
@@ -1173,7 +1180,7 @@
       var periodDate = plsPeriodDate(p);
       if (periodDate.length < 7) return;
       var pYM = parseInt(periodDate.slice(0, 4)) * 100 + parseInt(periodDate.slice(5, 7));
-      var pn = PID_MAP[p.project_id] || 'Прочие проекты ИКП';
+      var pn = projLabel(p.project_id);
       for (var ci = 0; ci < 9; ci++) {
         if (cols[ci].ym === pYM && (data[ci].isPast || data[ci].isCurrent)) {
           if (today && p.date > today) break;  // as-of: запись введена не позже даты отчёта (в любом месяце — НДС из оплат после даты отчёта, отнесённый по дате плана в прошлый месяц, не должен попадать в базу)
@@ -1220,7 +1227,7 @@
         }
       }
       if (!tgt) return;
-      var pn5 = PID_MAP[item.project_id] || 'Прочие проекты ИКП';
+      var pn5 = projLabel(item.project_id);
       if (isI) {
         tgt.incPlan += val;
         var zeroIncCats = {'Прочий доход':1,'Проценты к получению':1,'Получение займов':1,
@@ -1284,7 +1291,7 @@
         }
       }
       if (!tgt) return;
-      var pn5b = PID_MAP[item.project_id] || 'Прочие проекты ИКП';
+      var pn5b = projLabel(item.project_id);
       if (item.type === 40) {  // расходы
         var t = getExpCatType(catName);
         var rOut = (t && t !== null) ? (effRates[t] || 0) : 0;
@@ -1406,7 +1413,7 @@
         var vatDiff = vatReal - vatEst;
         tgt.vatOutPlan += vatDiff;
         // Синхронизируем разбивку по проектам: без этого sum(vatOutPlanByProj) ≠ vatOutPlan
-        var pn5d = PID_MAP[item.project_id] || 'Прочие проекты ИКП';
+        var pn5d = projLabel(item.project_id);
         tgt.vatOutPlanByProj[pn5d] = (tgt.vatOutPlanByProj[pn5d] || 0) + vatDiff;
       }
     });
@@ -1545,6 +1552,14 @@
     var SUBTYPES = ['mat','smr','smrZ','other'];
     var SUBTYPE_LABELS = {mat:'Материалы', smr:'СМР с НДС', smrZ:'СМР без НДС', other:'Прочие'};
     function zeroByType() { return {mat:0,smr:0,smrZ:0,other:0}; }
+    // «Проект СМ» (28) — технический проект: в PROJECTS его нет, но в таблице НДС
+    // он должен идти отдельной строкой, а не в «Прочие проекты ИКП».
+    var PROJ_LIST = PROJECTS.filter(function(p) {
+      return p !== 'Офис (ВСИП+ТТ)' && p !== 'Внепроектные расходы';
+    });
+    if (PROJ_LIST.indexOf('Проект СМ') < 0) PROJ_LIST.push('Проект СМ');
+    PROJ_LIST.push('Офис (ВСИП+ТТ)');
+    PROJ_LIST.push('Внепроектные расходы');
 
     // ── Факт НДС текущего квартала (прошлые + текущий месяц) ──
     var factVatInByProj = {};
@@ -1672,7 +1687,7 @@
     // ── ДОХОДЫ ──
     var totIncOst2=0, totIncVatProg2=0, totIncVatFact2=0;
     var incRows = '';
-    PROJECTS.forEach(function(p) {
+    PROJ_LIST.forEach(function(p) {
       if (p === 'Офис (ВСИП+ТТ)' || p === 'Внепроектные расходы') return;
       var ost    = projOst2(p, 'inc');
       var vatFa  = factVatInByProj[p] || 0;
@@ -1698,7 +1713,7 @@
     // ── РАСХОДЫ ──
     var totExpOst2=0, totExpVatProg2=0, totExpVatFact2=0;
     var expRows = '';
-    PROJECTS.forEach(function(p) {
+    PROJ_LIST.forEach(function(p) {
       if (p === 'Офис (ВСИП+ТТ)' || p === 'Внепроектные расходы') return;
       var totOst = projOst2(p, 'exp');
       var fbt    = factVatOutByProjByType[p] || {};
