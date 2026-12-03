@@ -1932,7 +1932,18 @@
       var im = parseInt((item.plan_paid_date || '').substring(5, 7));
       return (iy > curYear) || (iy === curYear && im >= curMonth);
     });
-    if (!items.length && !trDiff) return '';
+
+    // Компоненты корректировок планового НДС (движение резерва). Считаются по факту месяца
+    // и НЕ зависят от наличия внебюджетных платежей, поэтому блок нельзя скрывать только
+    // из-за пустого списка внебюджетных позиций.
+    var totVatDiff = Math.round(matVatDiff || 0);                              // материалы: план 22/122 − факт PLS 3144
+    var smrDiff    = Math.round(smrVatDiff || 0);                              // СМР: доход (+), уменьшает итог расходов
+    var smDiff     = (smVat.exp || 0) - (smVat.inc || 0) + (smVat.off || 0);   // прочий НДС: доход (+)
+    var hasVatAdj  = (totVatDiff !== 0) || (smrDiff !== 0) || (smDiff !== 0) || (trDiff !== 0);
+
+    // Показываем расшифровку, как только появился любой ненулевой компонент расчёта,
+    // а не только при наличии реальных внебюджетных платежей.
+    if (!items.length && !hasVatAdj) return '';
 
     items.sort(function(a, b) {
       return (b.plan_paid_date || '').localeCompare(a.plan_paid_date || '');
@@ -1969,8 +1980,6 @@
       return { net: amt - vat, vat: vat };
     }
 
-    var totVatDiff = Math.round(matVatDiff || 0);
-    var smrDiff    = Math.round(smrVatDiff || 0);   // доход (+): уменьшает итог расходов
     var totAmt = 0, totNet = 0, totVat = 0;
         var rows = items.map(function(item) {
       var dt = item.plan_paid_date || '';
@@ -2002,7 +2011,6 @@
     }).join('');
 
     // Итого с учётом разницы в НДС по материалам
-    var smDiff    = (smVat.exp || 0) - (smVat.inc || 0) + (smVat.off || 0);   // Разница в прочем НДС: доход (+)
     var grandAmt  = totAmt  + totVatDiff - smrDiff - smDiff - trDiff;
     var grandNet  = totNet  + totVatDiff - smrDiff - smDiff - trDiff;  // разницы идут в «Без НДС»
     var totSign   = grandAmt >= 0 ? '- ' : '+ ';
@@ -2080,17 +2088,19 @@
       + '<summary style="cursor:pointer;padding:5px 8px;font-size:10.5px;color:#6b7280;'
       + 'list-style:none;-webkit-appearance:none;user-select:none;background:#f8f9fd;'
       + 'border-top:1px solid #e5e7eb">'
-      + '&#9660; Внебюджетный лимит (' + items.length + ' тр. на ' + fmtK(totAmt) + ' тыс. р.)'
+      + (items.length
+          ? '&#9660; Внебюджетный лимит (' + items.length + ' тр. на ' + fmtK(totAmt) + ' тыс. р.)'
+          : '&#9660; Корректировки планового НДС: материалы, СМР, прочее')
       + '</summary>'
       + '<table style="width:100%;border-collapse:collapse;background:#fff">'
-      + '<tr style="background:#f3f4f6">'
+      + (items.length ? '<tr style="background:#f3f4f6">'
       + '<th style="padding:2px 8px;font-size:9.5px;text-align:left;color:#9ca3af;font-weight:600;white-space:nowrap">Дата</th>'
       + '<th style="padding:2px 8px;font-size:9.5px;text-align:left;color:#9ca3af;font-weight:600">Контрагент / Категория</th>'
       + '<th style="padding:2px 8px;font-size:9.5px;text-align:left;color:#9ca3af;font-weight:600;white-space:nowrap">Проект</th>'
       + '<th style="padding:2px 8px;font-size:9.5px;text-align:right;color:#9ca3af;font-weight:600;white-space:nowrap">Сумма</th>'
       + '<th style="padding:2px 8px;font-size:9.5px;text-align:right;color:#9ca3af;font-weight:600;white-space:nowrap">Без НДС</th>'
       + '<th style="padding:2px 8px;font-size:9.5px;text-align:right;color:#9ca3af;font-weight:600;white-space:nowrap">НДС</th>'
-      + '</tr>'
+      + '</tr>' : '')
       + rows
       + vatDiffRow
       + totalRow
