@@ -1917,9 +1917,10 @@
   }
 
   // Раскрывающийся список транзакций по счёту Внебюджетный лимит
-  function buildEbDetails(planItems, catMap, curYear, curMonth, effRates, ebPmVatMap, paidPmIds, paidPmAmts, matVatDiff, smrVatDiff, smrParts, paidPmOuts, smVat, trVat) {
+  function buildEbDetails(planItems, catMap, curYear, curMonth, effRates, ebPmVatMap, paidPmIds, paidPmAmts, matVatDiff, smrVatDiff, smrParts, paidPmOuts, smVat, trVat, retVat) {
     smVat = smVat || {exp: 0, inc: 0, off: 0};
     trVat = trVat || {sum: 0, list: []};
+    retVat = retVat || {diff: 0, list: []};
     var trDiff = Math.round(trVat.sum || 0);   // НДС от переносов бюджета: доход (+)
     paidPmOuts = paidPmOuts || {};
     effRates = effRates || {};
@@ -1939,7 +1940,8 @@
     var totVatDiff = Math.round(matVatDiff || 0);                              // материалы: план 22/122 − факт PLS 3144
     var smrDiff    = Math.round(smrVatDiff || 0);                              // СМР: доход (+), уменьшает итог расходов
     var smDiff     = (smVat.exp || 0) - (smVat.inc || 0) + (smVat.off || 0);   // прочий НДС: доход (+)
-    var hasVatAdj  = (totVatDiff !== 0) || (smrDiff !== 0) || (smDiff !== 0) || (trDiff !== 0);
+    var retDiff    = Math.round(retVat.diff || 0);                             // возвраты покупателям: план 22/122 − факт PLS 3144
+    var hasVatAdj  = (totVatDiff !== 0) || (smrDiff !== 0) || (smDiff !== 0) || (trDiff !== 0) || (retDiff !== 0);
 
     // Показываем расшифровку, как только появился любой ненулевой компонент расчёта,
     // а не только при наличии реальных внебюджетных платежей.
@@ -2011,8 +2013,8 @@
     }).join('');
 
     // Итого с учётом разницы в НДС по материалам
-    var grandAmt  = totAmt  + totVatDiff - smrDiff - smDiff - trDiff;
-    var grandNet  = totNet  + totVatDiff - smrDiff - smDiff - trDiff;  // разницы идут в «Без НДС»
+    var grandAmt  = totAmt  + totVatDiff + retDiff - smrDiff - smDiff - trDiff;
+    var grandNet  = totNet  + totVatDiff + retDiff - smrDiff - smDiff - trDiff;  // разницы идут в «Без НДС»
     var totSign   = grandAmt >= 0 ? '- ' : '+ ';
     var totColor  = grandAmt >= 0 ? '#dc2626' : '#15803d';
     var totalRow  = '<tr style="background:#f3f4f6;font-weight:600">'
@@ -2036,6 +2038,22 @@
         + '<td></td>'
         + '</tr>';
     }
+    // Разница в плановом НДС от возвратов покупателям: план 22/122 − факт PLS 3144.
+    // Возврат с нулевым фактическим НДС — расход (плановая вычет съеден): знак «−», как у материалов.
+    if (retDiff !== 0) {
+      var rSign  = retDiff > 0 ? '- ' : '+ ';
+      var rColor = retDiff > 0 ? '#dc2626' : '#15803d';
+      vatDiffRow += '<tr style="background:#fffbeb">'
+        + '<td colspan="3" style="padding:2px 8px;font-size:10px;color:#92400e;text-align:right;font-style:italic"'
+        + (retVat.list && retVat.list.length ? ' title="' + retVat.list.join('&#10;').replace(/"/g, '&quot;') + '"' : '')
+        + '>Разница в плановом НДС от возвратов покупателям</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + rColor + ';white-space:nowrap">'
+        + rSign + fmtFull(Math.abs(retDiff)) + '</td>'
+        + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + rColor + ';white-space:nowrap">'
+        + rSign + fmtFull(Math.abs(retDiff)) + '</td>'
+        + '<td></td>'
+        + '</tr>';
+      }
     // Разница в плановом НДС от СМР: Σ(СМР тек. месяца × 22/122) − Σ(те же × 5/105). Доход, со знаком «+».
     if (smrDiff !== 0) {
       var sSign  = smrDiff > 0 ? '+ ' : '- ';
@@ -2090,7 +2108,7 @@
       + 'border-top:1px solid #e5e7eb">'
       + (items.length
           ? '&#9660; Внебюджетный лимит (' + items.length + ' тр. на ' + fmtK(totAmt) + ' тыс. р.)'
-          : '&#9660; Корректировки планового НДС: материалы, СМР, прочее')
+          : '&#9660; Корректировки планового НДС: материалы, возвраты, СМР, прочее')
       + '</summary>'
       + '<table style="width:100%;border-collapse:collapse;background:#fff">'
       + (items.length ? '<tr style="background:#f3f4f6">'
@@ -3118,6 +3136,47 @@
         });
         return Math.round(_calcVat - _factVat);
       })();
+      // Разница в плановом НДС от возвратов покупателям (статьи «Возвраты …», тип 'ret'):
+      //   Σ(возвраты тек. месяца × 22/122) − Σ(фактический НДС из PLS 3144 по этим транзакциям)
+      // Плановый НДС по возвратам сидит в ставке до 22/122 (в НДС-прогнозе — через остаток «Прочие»),
+      // поэтому возврат с нулевым фактическим НДС уменьшает резерв на всю расчётную сумму.
+      // Исключения те же, что у материалов: Проект СМ (28) и внебюджетные транзакции.
+      var _retVat = (function() {
+        var _curYM = yr * 100 + mo;
+        function _ym(d) { return parseInt(d.slice(0,4)) * 100 + parseInt(d.slice(5,7)); }
+        function _key(pmId, pid, dt) { return (+pmId > 0) ? ('pm' + pmId + ':' + dt) : ('pr' + pid + ':' + dt); }
+        function _f(v) { return new Intl.NumberFormat('ru-RU').format(Math.round(v || 0)); }
+        var _sum = 0, _calcVat = 0, _keys = {}, _list = [];
+        txns.forEach(function(tx) {
+          var dt = tx.date || '';
+          if (dt.length < 10 || _ym(dt) !== _curYM) return;
+          if (today && dt > today) return;
+          var catName = catMap[tx.category_id] || '';
+          if (getExpCatType(catName) !== 'ret') return;      // только «Возвраты …»
+          if (+tx.project_id === SM_PID) return;             // Проект СМ — отдельной строкой
+          if (+tx.plan_money_id > 0 && _ebPmIds[tx.plan_money_id]) return;
+          var amt = (parseFloat(tx.outcome) || 0) - (parseFloat(tx.income) || 0);
+          if (amt <= 0) return;                              // возвраты покупателям — расход
+          var v = amt * 22 / 122;
+          _sum += amt; _calcVat += v;
+          _keys[_key(tx.plan_money_id, tx.project_id, dt)] = 1;
+          _list.push((PID_MAP[tx.project_id] || ('pid ' + tx.project_id)) + ': ' + catName + ' '
+            + _f(amt) + ' × 22/122 = ' + _f(v));
+        });
+        var _factVat = 0;
+        (plsItems || []).forEach(function(p) {
+          if (p.category_id !== 3144) return;
+          if (p.project_id === 27) return;
+          if (+p.project_id === SM_PID) return;
+          var dt = p.date || '';
+          if (dt.length < 10 || _ym(dt) !== _curYM) return;
+          if (today && dt > today) return;
+          if (!_keys[_key(p.plan_money_id, p.project_id, dt)]) return;
+          _factVat += (parseFloat(p.outcome) || 0) - (parseFloat(p.income) || 0);
+        });
+        return {diff: Math.round(_calcVat - _factVat), sum: Math.round(_sum),
+                calc: Math.round(_calcVat), fact: Math.round(_factVat), list: _list};
+      })();
       // Разница в плановом НДС от СМР — та же методика, что в прогнозе НДС (резерв):
       //   План5 = остаток бюджета по статьям СМР с НДС (Бюджетный лимит, тек. месяц и далее), План0 — по статьям «без НДС».
       //   Факт тек. месяца (кроме внебюджетных) делится по фактическому НДС: Ф_НДС (22%/5%) и Ф_0 (без НДС).
@@ -3190,7 +3249,7 @@
         });
         return {sum: Math.round(tot), list: list};
       })();
-      var _ebHtml = buildEbDetails(planItems, catMap, yr, mo, vf ? vf.effRates : {}, vf ? vf.ebPmVatMap : {}, vf ? vf.paidPmIds : {}, vf ? vf.paidPmAmts : {}, _matVatDiff, _smrVatDiff, _smrParts, vf ? vf.paidPmOuts : {}, _smVat, _trVat);
+      var _ebHtml = buildEbDetails(planItems, catMap, yr, mo, vf ? vf.effRates : {}, vf ? vf.ebPmVatMap : {}, vf ? vf.paidPmIds : {}, vf ? vf.paidPmAmts : {}, _matVatDiff, _smrVatDiff, _smrParts, vf ? vf.paidPmOuts : {}, _smVat, _trVat, _retVat);
       contentEl.innerHTML = buildTable(factResult, pm, yr, mo, nextMonths, offBrkPlan, epBrkPlan, vat, finPlan, vf, today, _sd, _sdPrev, _ebHtml)
         + _vat2.html;
       var elapsed = ((Date.now() - t0) / 1000).toFixed(0);
