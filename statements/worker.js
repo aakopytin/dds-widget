@@ -225,9 +225,18 @@ async function processMessage(client, uid, state) {
   });
 
   // Если настроен HTTPS-шлюз — отправляем через него: SMTP на площадке закрыт.
-  const result = config.send.url
-    ? await relay.send(config.send, { to: config.aspro.to, subject: subject, text: text, attachments: files })
-    : await smtp.send(config.smtp, { to: config.aspro.to, subject: subject, text: text, attachments: files });
+  let result;
+  try {
+    result = config.send.url
+      ? await relay.send(config.send, { to: config.aspro.to, subject: subject, text: text, attachments: files })
+      : await smtp.send(config.smtp, { to: config.aspro.to, subject: subject, text: text, attachments: files });
+  } catch (err) {
+    const message = String(err && err.message || err);
+    if (!config.send.url && /timeout|ETIMEDOUT|ECONNREFUSED|ECONNRESET/i.test(message)) {
+      throw new Error('отправка недоступна: SMTP закрыт площадкой — настройте шлюз send.url (' + message + ')');
+    }
+    throw err;
+  }
 
   for (const f of toSend) {
     store.add(state, f.hash, f.name, result.messageId || null);
