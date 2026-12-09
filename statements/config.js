@@ -48,6 +48,12 @@ const config = {
     from: process.env.STATEMENTS_SMTP_FROM || process.env.STATEMENTS_IMAP_USER || '',
   },
 
+  // HTTPS-шлюз отправки (Apps Script). Если задан url — SMTP не используется.
+  send: {
+    url: process.env.STATEMENTS_SEND_URL || '',
+    token: process.env.STATEMENTS_SEND_TOKEN || '',
+  },
+
   aspro: {
     to: process.env.STATEMENTS_ASPRO_EMAIL || '',
   },

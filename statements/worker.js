@@ -12,6 +12,7 @@
 const { config, missing, loadOverrides } = require('./config.js');
 const mailbox = require('./mailbox.js');
 const smtp = require('./smtp.js');
+const relay = require('./send-relay.js');
 const store = require('./state.js');
 const zip = require('./zip.js');
 const fetcher = require('./fetch.js');
@@ -217,18 +218,16 @@ async function processMessage(client, uid, state) {
     return { files: toSend.length, sent: 0, skipped: skipped, dryRun: true };
   }
 
-  const result = await smtp.send(config.smtp, {
-    to: config.aspro.to,
-    subject: 'Выписка ' + today(),
-    text: 'Автоматическая загрузка банковской выписки.',
-    attachments: toSend.map(function (f) {
-      return {
-        filename: f.name,
-        content: f.data,
-        contentType: 'text/plain; charset=windows-1251',
-      };
-    }),
+  const subject = 'Выписка ' + today();
+  const text = 'Автоматическая загрузка банковской выписки.';
+  const files = toSend.map(function (f) {
+    return { filename: f.name, content: f.data, contentType: 'text/plain; charset=windows-1251' };
   });
+
+  // Если настроен HTTPS-шлюз — отправляем через него: SMTP на площадке закрыт.
+  const result = config.send.url
+    ? await relay.send(config.send, { to: config.aspro.to, subject: subject, text: text, attachments: files })
+    : await smtp.send(config.smtp, { to: config.aspro.to, subject: subject, text: text, attachments: files });
 
   for (const f of toSend) {
     store.add(state, f.hash, f.name, result.messageId || null);
