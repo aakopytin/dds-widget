@@ -3,9 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "statements": "node statements/worker.js"
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "imapflow": "^1.0.164",
+    "nodemailer": "^6.9.16"
   }
 }
