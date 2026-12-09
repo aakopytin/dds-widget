@@ -11,17 +11,24 @@
 
 const https = require('https');
 
-function post(url, payload, timeoutMs) {
+// Apps Script на POST отвечает 302 на script.googleusercontent.com —
+// результат нужно забрать GET-запросом по Location.
+function request(url, method, payload, timeoutMs, depth) {
   return new Promise(function (resolve, reject) {
-    const body = Buffer.from(JSON.stringify(payload), 'utf8');
-    const req = https.request(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': body.length,
-        'Accept': 'application/json',
-      },
-    }, function (res) {
+    const body = payload == null ? null : Buffer.from(JSON.stringify(payload), 'utf8');
+    const headers = { 'Accept': 'application/json' };
+    if (body) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = body.length;
+    }
+
+    const req = https.request(url, { method: method, headers: headers }, function (res) {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if ((depth || 0) >= 3) return reject(new Error('слишком много редиректов шлюза'));
+        return request(res.headers.location, 'GET', null, timeoutMs, (depth || 0) + 1).then(resolve, reject);
+      }
+
       const chunks = [];
       res.on('data', function (c) { chunks.push(c); });
       res.on('end', function () {
@@ -33,9 +40,13 @@ function post(url, payload, timeoutMs) {
     });
     req.on('error', reject);
     req.setTimeout(timeoutMs || 60000, function () { req.destroy(new Error('таймаут шлюза')); });
-    req.write(body);
+    if (body) req.write(body);
     req.end();
   });
+}
+
+function post(url, payload, timeoutMs) {
+  return request(url, 'POST', payload, timeoutMs, 0);
 }
 
 async function send(cfg, options) {
