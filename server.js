@@ -165,8 +165,10 @@ function statementsAllowed(req, url) {
 }
 
 function startStatementsWorker() {
-  if (String(process.env.STATEMENTS_ENABLED || '').toLowerCase() !== 'true') {
-    console.log('[statements] выключен (STATEMENTS_ENABLED != true)');
+  // По умолчанию робот запускается: настройки он читает из S3, а не из
+  // переменных окружения (те недоступны для чтения через API).
+  if (String(process.env.STATEMENTS_ENABLED || '').toLowerCase() === 'false') {
+    console.log('[statements] выключен (STATEMENTS_ENABLED=false)');
     return;
   }
 

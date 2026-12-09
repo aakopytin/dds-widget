@@ -9,7 +9,7 @@
 // Запускается как отдельный процесс (fork из server.js), поэтому сбой разбора
 // архива не влияет на виджеты. Состояние хранится в Gmail и в S3, а не на диске.
 
-const { config, missing } = require('./config.js');
+const { config, missing, loadOverrides } = require('./config.js');
 const mailbox = require('./mailbox.js');
 const smtp = require('./smtp.js');
 const store = require('./state.js');
@@ -241,6 +241,10 @@ async function processMessage(client, uid, state) {
 }
 
 async function runOnce() {
+  // Настройки перечитываем перед каждым запуском: их можно менять в S3
+  // без передеплоя приложения.
+  await loadOverrides();
+
   if (status.running) {
     log('предыдущий запуск ещё идёт, пропускаю');
     return;
@@ -360,11 +364,17 @@ function schedule() {
 }
 
 async function main() {
+  await loadOverrides();
+
   const miss = missing();
-  if (miss.length) {
-    status.lastError = 'не заданы переменные: ' + miss.join(', ');
-    log(status.lastError + ' — робот не запущен');
+  if (!config.enabled || miss.length) {
+    status.lastError = config.enabled
+      ? 'не заданы настройки: ' + miss.join(', ')
+      : 'автозагрузка выписок не настроена';
+    log(status.lastError + ' — проверю снова через 10 минут');
     report();
+    // Конфиг может появиться в S3 позже — не выходим, а ждём
+    setTimeout(main, 10 * 60 * 1000);
     return;
   }
 

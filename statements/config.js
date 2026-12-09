@@ -72,6 +72,55 @@ const config = {
   },
 };
 
+// Настройки можно держать не в переменных окружения, а объектом в S3:
+// переменные приложения через API недоступны для чтения, а значения секретов
+// не должны попадать в репозиторий. Ключ: STATEMENTS_CONFIG_KEY.
+function merge(target, source) {
+  if (!source) return target;
+  Object.keys(source).forEach(function (key) {
+    const value = source[key];
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      if (!target[key] || typeof target[key] !== 'object') target[key] = {};
+      merge(target[key], value);
+    } else if (value !== undefined && value !== null) {
+      target[key] = value;
+    }
+  });
+  return target;
+}
+
+async function loadOverrides() {
+  if (!config.s3.endpoint || !config.s3.bucket || !config.s3.accessKey || !config.s3.secretKey) return false;
+  const s3 = require('../lib/s3.js');
+  const key = process.env.STATEMENTS_CONFIG_KEY || 'statements/config.json';
+  try {
+    const res = await s3.get({
+      endpoint: config.s3.endpoint.replace(/\/+$/, ''),
+      bucket: config.s3.bucket,
+      region: config.s3.region,
+      accessKey: config.s3.accessKey,
+      secretKey: config.s3.secretKey,
+    }, key);
+    if (res.status !== 200 || !res.body) return false;
+    const data = JSON.parse(res.body);
+    merge(config, data);
+    // SMTP по умолчанию ходит тем же ящиком и паролем, что и IMAP
+    if (!config.smtp.user) config.smtp.user = config.imap.user;
+    if (!config.smtp.pass) config.smtp.pass = config.imap.pass;
+    if (!config.smtp.from) config.smtp.from = config.imap.user;
+    // Часы приводим к числовому массиву, если пришли строками
+    if (Array.isArray(config.hours)) {
+      config.hours = config.hours.map(Number).filter(function (h) {
+        return Number.isInteger(h) && h >= 0 && h <= 23;
+      });
+    }
+    return true;
+  } catch (e) {
+    console.error('[statements] конфиг из S3 не прочитан:', e.message);
+    return false;
+  }
+}
+
 function missing() {
   const list = [];
   if (!config.imap.user) list.push('STATEMENTS_IMAP_USER');
@@ -80,4 +129,4 @@ function missing() {
   return list;
 }
 
-module.exports = { config: config, missing: missing };
+module.exports = { config: config, missing: missing, loadOverrides: loadOverrides };
