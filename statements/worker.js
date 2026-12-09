@@ -249,6 +249,7 @@ async function runOnce() {
     log('предыдущий запуск ещё идёт, пропускаю');
     return;
   }
+  status.enabled = config.enabled;
   status.running = true;
   status.lastRunAt = new Date().toISOString();
   status.lastError = null;
@@ -281,6 +282,7 @@ async function runOnce() {
       if (!config.imap.move && config.imap.label) {
         const labels = await mailbox.getLabels(client, uid);
         if (labels.has(config.imap.label)) {
+          counters.skipped++;
           continue; // уже загружено раньше
         }
       }
