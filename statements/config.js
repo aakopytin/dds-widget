@@ -48,6 +48,12 @@ const config = {
     from: process.env.STATEMENTS_SMTP_FROM || process.env.STATEMENTS_IMAP_USER || '',
   },
 
+  // Домены, по которым робот ходит за выпиской по ссылке из письма.
+  fetch: {
+    allowedHosts: process.env.STATEMENTS_ALLOWED_HOSTS
+      || 'tbank\\.ru|tinkoff\\.ru|sendsay\\.ru|sberbank\\.ru|rshb\\.ru',
+  },
+
   // HTTPS-шлюз отправки (Apps Script). Если задан url — SMTP не используется.
   send: {
     url: process.env.STATEMENTS_SEND_URL || '',

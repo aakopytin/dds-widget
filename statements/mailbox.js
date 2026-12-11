@@ -83,6 +83,8 @@ function collectParts(node, path, out) {
       path: path || '1',
       filename: filename || 'file',
       size: Number(node.size) || 0,
+      encoding: node.encoding || '',
+      type: node.type || '',
     });
   }
   return out;
@@ -124,10 +126,28 @@ async function ensureFolder(client, name) {
 // Список писем-кандидатов за последние maxAgeDays.
 // Если заданы from/subject — фильтруем на стороне IMAP, иначе забираем всю папку.
 async function findMessages(client, cfg) {
-  const search = { since: new Date(Date.now() - cfg.maxAgeDays * 24 * 3600 * 1000) };
-  if (cfg.from) search.from = cfg.from;
-  if (cfg.subject) search.subject = cfg.subject;
-  const uids = await client.search(search, { uid: true });
+  const since = new Date(Date.now() - cfg.maxAgeDays * 24 * 3600 * 1000);
+  const senders = [].concat(cfg.from || [])
+    .reduce(function (acc, item) { return acc.concat(String(item || '').split(',')); }, [])
+    .map(function (s) { return s.trim(); })
+    .filter(Boolean);
+
+  // Несколько отправителей ищем отдельными запросами и объединяем:
+  // это надёжнее, чем собирать OR-выражение в синтаксисе IMAP.
+  if (senders.length) {
+    const seen = new Set();
+    for (const sender of senders) {
+      const query = { since: since, from: sender };
+      if (cfg.subject) query.subject = cfg.subject;
+      const found = await client.search(query, { uid: true });
+      (Array.isArray(found) ? found : []).forEach(function (uid) { seen.add(uid); });
+    }
+    return Array.from(seen);
+  }
+
+  const query = { since: since };
+  if (cfg.subject) query.subject = cfg.subject;
+  const uids = await client.search(query, { uid: true });
   return Array.isArray(uids) ? uids : [];
 }
 
@@ -253,6 +273,17 @@ async function markProcessed(client, uid, doneFolder) {
   }
 }
 
+// Снимаем transfer-encoding части письма. IMAP отдаёт содержимое как есть:
+// если банк прислал вложение в base64, приходят именно base64-байты.
+function decodeTransfer(buf, encoding) {
+  const enc = String(encoding || '').toLowerCase();
+  if (enc === 'base64') {
+    return Buffer.from(buf.toString('ascii').replace(/[^A-Za-z0-9+/=]/g, ''), 'base64');
+  }
+  if (enc === 'quoted-printable') return decodeQuotedPrintable(buf);
+  return buf;
+}
+
 // Gmail-метки письма. Нужны, чтобы не разбирать одно и то же письмо повторно,
 // когда папку-источник нельзя менять (поиск по «Всей почте»).
 async function getLabels(client, uid) {
@@ -269,6 +300,7 @@ async function addLabel(client, uid, label) {
 }
 
 module.exports = {
+  decodeTransfer: decodeTransfer,
   getLabels: getLabels,
   addLabel: addLabel,
   connect: connect,

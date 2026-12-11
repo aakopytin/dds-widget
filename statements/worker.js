@@ -65,14 +65,14 @@ function extractStatements(filename, buf) {
     for (const file of files) {
       if (!/\.txt$/.test(file.nameLower)) continue;
       if (!looksLikeStatement(file.data)) continue;
-      result.push({ name: baseName(file.name), data: file.data });
+      result.push({ name: withPeriod(baseName(file.name), file.data), data: file.data });
     }
     return { files: result, archiveEntries: files.length };
   }
 
   if (/\.txt$/.test(lower)) {
     if (!looksLikeStatement(buf)) return { files: [], notStatement: true };
-    result.push({ name: baseName(filename), data: buf });
+    result.push({ name: withPeriod(baseName(filename), buf), data: buf });
     return { files: result };
   }
 
@@ -81,6 +81,21 @@ function extractStatements(filename, buf) {
 
 function baseName(name) {
   return String(name || 'statement.txt').split(/[\\/]/).pop();
+}
+
+// Сбер присылает файл с именем kl_to_1c.txt без даты — добавляем период из
+// самого файла, чтобы в Аспро не было одинаковых имён за разные дни.
+function withPeriod(name, buf) {
+  if (/\d{2}[.\-]\d{2}[.\-]\d{4}/.test(name)) return name;
+  let period = '';
+  try {
+    const text = new TextDecoder('windows-1251').decode(buf);
+    const m = /ДатаНачала=(\d{2}\.\d{2}\.\d{4})/.exec(text)
+      || /ДатаКонца=(\d{2}\.\d{2}\.\d{4})/.exec(text);
+    if (m) period = m[1].split('.').reverse().join('-');
+  } catch (e) { /* кодировка не распозналась — оставляем имя как есть */ }
+  if (!period) return name;
+  return name.replace(/(\.txt)$/i, '_' + period + '$1');
 }
 
 // Выписка не вложением, а ссылкой в теле письма (Т-Банк).
@@ -172,7 +187,9 @@ async function processMessage(client, uid, state) {
       skipped++;
       continue;
     }
-    const buf = await mailbox.downloadPart(client, uid, attachment.path);
+    // IMAP отдаёт часть как есть: base64 надо раскодировать до разбора архива
+    const raw = await mailbox.downloadPart(client, uid, attachment.path);
+    const buf = mailbox.decodeTransfer(raw, attachment.encoding);
     const parsed = extractStatements(attachment.filename, buf);
 
     if (parsed.error) {

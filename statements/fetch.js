@@ -16,7 +16,12 @@ const https = require('https');
 const http = require('http');
 const tls = require('tls');
 
-const ALLOWED = /(^|\.)(tbank\.ru|tinkoff\.ru|sendsay\.ru)$/i;
+// Список разрешённых доменов берём из конфига: банков может быть несколько.
+function allowedPattern() {
+  const conf = require('./config.js').config;
+  const list = (conf.fetch && conf.fetch.allowedHosts) || 'tbank\\.ru|tinkoff\\.ru|sendsay\\.ru';
+  return new RegExp('(^|\\.)(' + list + ')$', 'i');
+}
 const MAX_BYTES = 40 * 1024 * 1024;
 const MAX_HOPS = 6;
 const MAX_HTML_HOPS = 3;
@@ -50,7 +55,7 @@ function hostAllowed(url) {
   try {
     const u = new URL(url);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    return ALLOWED.test(u.hostname);
+    return allowedPattern().test(u.hostname);
   } catch (e) {
     return false;
   }
