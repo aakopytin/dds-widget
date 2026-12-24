@@ -10,9 +10,9 @@
 
 const https = require('https');
 
-const GET_ALLOWED = ['plan_money', 'transaction', 'categories', 'transaction_pls', 'bank_account', 'crm_account'];
+const GET_ALLOWED = ['plan_money', 'transaction', 'categories', 'transaction_pls', 'bank_account', 'crm_account', 'project'];
 // Сущности не из модуля fin: entity → путь module/entity в Aspro API
-const ENTITY_PATH = { crm_account: 'crm/account' };
+const ENTITY_PATH = { crm_account: 'crm/account', project: 'st/project' };
 const ALLOWED = ['plan_money', 'transaction', 'categories', 'transaction_pls', 'bank_account'];
 const PAGE_SIZE = 100;
 const CHUNK_PAGES = 15;      // страниц Aspro в одной «пачке» (ответ ≤ ~2 МБ, лимит Vercel 4,5 МБ)

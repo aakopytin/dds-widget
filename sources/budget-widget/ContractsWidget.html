@@ -138,18 +138,18 @@ var ADMIN_PIDS = { 24: 1, 26: 1 };
 // 25=Типовой (шаблон), 27=Трансферы, 28=Проект СМ, 35=Внепроектные, 36=Корректировки НДС
 var EXCL_PIDS = { 25:1, 27:1, 28:1, 35:1, 36:1 };
 
-// Справочник названий проектов (из st/projects)
+// Справочник названий проектов (запасной; при загрузке перекрывается актуальными из st/project)
 var PROJ_NAME_MAP = {
-  1:'Кемерово', 2:'Рассказово', 3:'Южно-Сахалинск', 4:'Омутнинск',
-  5:'Строитель', 6:'Десногорск', 7:'Иволгинск', 8:'ОКО',
-  9:'Рузаевка', 10:'Большое Болдино', 11:'Новокуйбышевск', 12:'Киров',
+  1:'Кемерово', 2:'Рассказово (ЦДА Тамбов)', 3:'Южно-Сахалинск', 4:'Омутнинск (ЦДА Омутнинск)',
+  5:'Строитель (ЦДА Белгород)', 6:'Десногорск (ЦДА Смоленск)', 7:'Иволгинск (ЦДА Иволгинск)', 8:'Прочие проекты ИКП',
+  9:'Рузаевка (ЦДА Рузаевка)', 10:'Большое Болдино (ЦДА Болдино)', 11:'Новокуйбышевск', 12:'Киров',
   13:'Барнаул', 14:'Тамбов', 15:'Одинцово', 16:'Покровское',
-  17:'Анадырь', 18:'Уни', 19:'Красногорское', 20:'Чечня',
-  21:'Сити', 22:'Москва (Новгородская)', 23:'Сыктывкар',
-  24:'ВСИП Общие', 25:'Типовой', 26:'ТТ Общие',
+  17:'Прочие проекты РСХБ', 18:'Уни', 19:'Красногорское', 20:'Чечня',
+  21:'Прочие проекты', 22:'Гарпия', 23:'Сыктывкар',
+  24:'ВСИП Офис', 25:'Типовой проект', 26:'ТТ офис',
   27:'Трансферы', 28:'Проект СМ', 29:'Первомайское', 30:'Угловское',
-  31:'Тогул', 32:'Менжинского', 33:'Голутвинский', 34:'Толбазы',
-  35:'Прочие/Закрытые', 36:'Корректировки НДС'
+  31:'Тогул', 32:'Менжинского', 33:'Голутвинский', 34:'Толбазы (ЦДА Толбазы)',
+  35:'Внепроектные расходы', 36:'Корректировки НДС'
 };
 
 // Белый список счетов — идентично Budget1 (VSIP_ACC_IDS + TT_ACC_IDS).
@@ -176,6 +176,23 @@ PROJ_COLS.forEach(function (c, i) {
 var BEZDOG_RE = /петрозавод|лифт/i;
 function isBezDogovora(name) {
   return BEZDOG_COL >= 0 && !!name && BEZDOG_RE.test(name);
+}
+
+// Название проекта для расшифровок («Основные изменения»):
+//  • pid=17 делится на «Прочие РСХБ» / «Проекты без договора» по наименованию (isBezDogovora);
+//  • catch-all (всё без своей колонки) — «Прочие проекты»;
+//  • конкретные проекты (включая ЦДА) — по актуальному названию из Аспро (st/project).
+function projColLabel(pid, hint) {
+  var p = +pid || 0;
+  if (EXCL_PIDS[p] || ADMIN_PIDS[p]) return PROJ_NAME_MAP[p] || ('проект ' + p);
+  if (p === 17) return isBezDogovora(hint) ? 'Проекты без договора' : 'Прочие РСХБ';
+  var ci = colIdx(p);
+  if (ci >= 0 && ci === PROJ_COLS.length - 1) {
+    return isBezDogovora(hint) ? 'Проекты без договора' : 'Прочие проекты';
+  }
+  var real = PROJ_NAME_MAP[p];
+  if (real) return String(real).replace(/\s*\(ЦДА[^)]*\)\s*$/, '');
+  return (ci >= 0 && PROJ_COLS[ci]) ? PROJ_COLS[ci].name : ('проект ' + p);
 }
 
 // Категории-переводы и займы — исключаем полностью
@@ -681,7 +698,8 @@ function buildCdaTable(cdaByPid) {
   h += '<th style="' + CS2 + ';min-width:50px;color:#6b7280">Строка</th>';
   h += '<th style="' + CS2 + ';min-width:80px">Итого</th>';
   pids.forEach(function(pid) {
-    var pname = PROJ_NAME_MAP[pid] || ('Пр. ' + pid);
+    // в таблице ЦДА убираем хвост «(ЦДА …)» — он дублирует название таблицы
+    var pname = (PROJ_NAME_MAP[pid] || ('Пр. ' + pid)).replace(/\s*\(ЦДА[^)]*\)\s*$/, '');
     h += '<th style="' + CS2 + ';min-width:80px">' + pname + '</th>';
   });
   h += '</tr></thead><tbody>';
@@ -2821,10 +2839,11 @@ function bigEvents(endDate) {
   var LOAN = {'Получение кредита': 1, 'Выплата кредита': 1, 'Получение займа': 1, 'Выплата займа': 1};
   var rowByCrm = {};
   CHP_LOAN_ROWS.forEach(function (r) { Object.keys(r.crm).forEach(function (c) { rowByCrm[+c] = r.key; }); });
-  var pmRow = {};
+  var pmRow = {}, pmName = {};
   (_plansAll || []).forEach(function (it) {
     var r = CHP_PLAN_ROW[it.id] || chpRowOf(it.project_id, it.crm_company_id, it.category_id, rowByCrm);
     if (r && r !== 'other') pmRow[it.id] = r;
+    if (it.name) pmName[it.id] = it.name;
   });
   var incByP = {}, pays = [], loans = {};
   _txns.forEach(function (t) {
@@ -2838,14 +2857,18 @@ function bigEvents(endDate) {
     if ((row && row !== 'other') || LOAN[cn]) {
       var isCredit = /кредит/i.test(cn);
       var who = (row && row !== 'other') ? LOAN_SHORT[row] || row
-              : (LOAN_CRM_NAMES[+t.crm_account_id] || (PROJ_NAME_MAP[+t.project_id] || ('проект ' + t.project_id)));
+              : (LOAN_CRM_NAMES[+t.crm_account_id] || projColLabel(t.project_id, t.name || t.description || t.comment || pmName[+t.plan_money_id] || ''));
       var k = (isCredit && !(row && row !== 'other') ? 'кредит ' : 'займ ') + who;
       var L = loans[k] || (loans[k] = { inc: 0, out: 0 });
       L.inc += inc; L.out += out;
       return;
     }
-    if (inc) incByP[+t.project_id] = (incByP[+t.project_id] || 0) + inc;
-    if (out > BIG_EVENT) pays.push({ pid: +t.project_id, cn: cn, v: out });
+    // Наименование для разделения pid=17 («Прочие РСХБ» / «Проекты без договора») — как в aggregate()
+    var hint = (+t.project_id === 17 ? (pmName[+t.plan_money_id] || t.name || t.description || t.comment || '')
+                                     : (t.description || t.name || t.comment || pmName[+t.plan_money_id] || ''));
+    var lbl = projColLabel(t.project_id, hint);
+    if (inc) incByP[lbl] = (incByP[lbl] || 0) + inc;
+    if (out > BIG_EVENT) pays.push({ pid: +t.project_id, lbl: lbl, cn: cn, v: out });
   });
   return { inc: incByP, pays: pays, loans: loans };
 }
@@ -2882,12 +2905,12 @@ function renderChanges(cur, prev, prevEnd, baseNote, chgLines, bigEv) {
   var gB = '';
   if (bigEv) {
     var mln = function (v) { return (Math.round(Math.abs(v) / 1e5) / 10).toFixed(1).replace('.', ','); };
-    var pn = function (pid) { return PROJ_NAME_MAP[pid] || ('проект ' + pid); };
-    var incL = Object.keys(bigEv.inc).map(Number).filter(function (p) { return bigEv.inc[p] > BIG_EVENT; })
+    // inc уже сгруппирован по названию колонки отчёта (projColLabel), pays несут lbl
+    var incL = Object.keys(bigEv.inc).filter(function (p) { return bigEv.inc[p] > BIG_EVENT; })
       .sort(function (a, b) { return bigEv.inc[b] - bigEv.inc[a]; })
-      .map(function (p) { return pn(p) + ': <b style="color:#15803d">+' + mln(bigEv.inc[p]) + ' млн</b>'; });
+      .map(function (p) { return p + ': <b style="color:#15803d">+' + mln(bigEv.inc[p]) + ' млн</b>'; });
     if (incL.length) gB += '<li>Поступления: ' + incL.join(', ') + '</li>';
-    bigEv.pays.forEach(function (e) { gB += '<li>Выплата ' + pn(e.pid) + ', «' + e.cn + '»: <b style="color:#dc2626">−' + mln(e.v) + ' млн</b></li>'; });
+    bigEv.pays.forEach(function (e) { gB += '<li>Выплата ' + (e.lbl || projColLabel(e.pid, '')) + ', «' + e.cn + '»: <b style="color:#dc2626">−' + mln(e.v) + ' млн</b></li>'; });
     var lOut = [], lIn = [];
     Object.keys(bigEv.loans).forEach(function (k) {
       var L = bigEv.loans[k];
@@ -3101,7 +3124,11 @@ function loadData() {
     fetchAll('plan_money').then(function (items) {
       _plansAll = items;
       _plans = items;
-    })
+    }),
+    // Актуальные названия проектов из Аспро (st/project) — перекрывают PROJ_NAME_MAP
+    fetchAll('project').then(function (items) {
+      items.forEach(function (p) { if (p.id && p.name) PROJ_NAME_MAP[+p.id] = p.name; });
+    }).catch(function () {})
   ])
   .then(function () {
     setStatus('&#9679; загрузка транзакций...');
