@@ -75,7 +75,7 @@ var PROJ_COLS = [
   { name: 'Гарпия',               pids: { 22: 1 } },
   { name: 'ЦДА',                  pids: { 2:1, 4:1, 5:1, 6:1, 7:1, 9:1, 10:1, 34:1 } }, // проекты с «ЦДА» в названии
   { name: 'Прочие РСХБ',          pids: { 17: 1 } },          // pid=17 за вычетом «без договора»
-  { name: 'Проекты без договора', pids: { 17: 1 } },          // pid=17: «РСХБ лифты» + «РСХБ Петрозаводск» по наименованию
+  { name: 'Проекты без договора', pids: { 17: 1 } },          // pid=17: «РСХБ лифты» по наименованию
   { name: 'Прочие проекты',       pids: null }                // catch-all
 ];
 
@@ -121,8 +121,8 @@ PROJ_COLS.forEach(function (c, i) {
   if (c.name === 'ЦДА')                   CDA_COL   = i;
 });
 
-// «Без договора»: pid=17 с наименованием, содержащим «Петрозавод» или «лифт»
-var BEZDOG_RE = /петрозавод|лифт/i;
+// «Без договора»: pid=17 с наименованием, содержащим «лифт» (Петрозаводск — «Прочие РСХБ»)
+var BEZDOG_RE = /лифт/i;
 function isBezDogovora(name) {
   return BEZDOG_COL >= 0 && !!name && BEZDOG_RE.test(name);
 }
@@ -371,7 +371,7 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
       var pmNameTx = pmNameMap[tx.plan_money_id] || tx.name || tx.description || tx.comment || '';
       if (isBezDogovora(pmNameTx)) ci = BEZDOG_COL;
     }
-    // Прочие проекты: расходные транзакции с «Лифты»/«Петрозаводск»
+    // Прочие проекты: расходные транзакции с «Лифты»
     // в описании или наименовании plan_money → «Проекты без договора»
     if (ci === PROJ_COLS.length - 1) {
       var prochNameTx = tx.description || tx.name || tx.comment || pmNameMap[tx.plan_money_id] || '';
@@ -423,7 +423,7 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
       var pmNamePls = pmNameMap[p.plan_money_id] || p.name || p.description || '';
       if (isBezDogovora(pmNamePls)) ci = BEZDOG_COL;
     }
-    // Прочие проекты: PLS с «Лифты»/«Петрозаводск» → «Проекты без договора»
+    // Прочие проекты: PLS с «Лифты» → «Проекты без договора»
     if (ci === PROJ_COLS.length - 1) {
       var prochNamePls = p.description || p.name || pmNameMap[p.plan_money_id] || '';
       if (isBezDogovora(prochNamePls)) ci = BEZDOG_COL;
