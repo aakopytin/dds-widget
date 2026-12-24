@@ -115,8 +115,7 @@ var START_DATE = '2024-01-01';
 // Колонки проектов: pids — множество project_id из Аспро
 // Порядок соответствует виджету Бюджет.
 // null = catch-all: всё, что не попало в другие колонки и не Админ/Исключения.
-// Примечание: pid=17 числится в двух колонках («Прочие РСХБ» и «Проекты без договора»).
-// Разделение производится по наименованию транзакции в aggregate() через isBezDogovora().
+// Примечание: pid=17 целиком входит в колонку «Прочие РСХБ» (Петрозаводск, лифты и пр.).
 var PROJ_COLS = [
   { name: 'Сахалин',              pids: { 3: 1 } },          // Южно-Сахалинск
   { name: 'Голутвинский',         pids: { 33: 1 } },
@@ -126,8 +125,7 @@ var PROJ_COLS = [
   { name: 'Сыктывкар',            pids: { 23: 1 } },
   { name: 'Гарпия',               pids: { 22: 1 } },
   { name: 'ЦДА',                  pids: { 2:1, 4:1, 5:1, 6:1, 7:1, 9:1, 10:1, 34:1 } }, // проекты с «ЦДА» в названии
-  { name: 'Прочие РСХБ',          pids: { 17: 1 } },          // pid=17 за вычетом «без договора»
-  { name: 'Проекты без договора', pids: { 17: 1 } },          // pid=17: «РСХБ лифты» по наименованию
+  { name: 'Прочие РСХБ',          pids: { 17: 1 } },          // pid=17 (Петрозаводск, лифты и пр.)
   { name: 'Прочие проекты',       pids: null }                // catch-all
 ];
 
@@ -164,32 +162,24 @@ PROJ_COLS.forEach(function (c) {
   if (c.pids) Object.keys(c.pids).forEach(function (id) { NAMED_PIDS[+id] = 1; });
 });
 
-// Индексы колонок pid=17 — для разделения «Прочие РСХБ» и «Проекты без договора»
-var RSKHB_COL = -1, BEZDOG_COL = -1, CDA_COL = -1;
+// Индексы колонок
+var RSKHB_COL = -1, CDA_COL = -1;
 PROJ_COLS.forEach(function (c, i) {
   if (c.name === 'Прочие РСХБ')          RSKHB_COL = i;
-  if (c.name === 'Проекты без договора')  BEZDOG_COL = i;
   if (c.name === 'ЦДА')                   CDA_COL   = i;
 });
 
-// «Без договора»: pid=17 с наименованием, содержащим «лифт» (Петрозаводск — «Прочие РСХБ»)
-var BEZDOG_RE = /лифт/i;
-function isBezDogovora(name) {
-  return BEZDOG_COL >= 0 && !!name && BEZDOG_RE.test(name);
-}
 
 // Название проекта для расшифровок («Основные изменения»):
-//  • pid=17 делится на «Прочие РСХБ» / «Проекты без договора» по наименованию (isBezDogovora);
+//  • pid=17 — «Прочие РСХБ» (Петрозаводск, лифты и пр.);
 //  • catch-all (всё без своей колонки) — «Прочие проекты»;
 //  • конкретные проекты (включая ЦДА) — по актуальному названию из Аспро (st/project).
 function projColLabel(pid, hint) {
   var p = +pid || 0;
   if (EXCL_PIDS[p] || ADMIN_PIDS[p]) return PROJ_NAME_MAP[p] || ('проект ' + p);
-  if (p === 17) return isBezDogovora(hint) ? 'Проекты без договора' : 'Прочие РСХБ';
+  if (p === 17) return 'Прочие РСХБ';
   var ci = colIdx(p);
-  if (ci >= 0 && ci === PROJ_COLS.length - 1) {
-    return isBezDogovora(hint) ? 'Проекты без договора' : 'Прочие проекты';
-  }
+  if (ci >= 0 && ci === PROJ_COLS.length - 1) return 'Прочие проекты';
   var real = PROJ_NAME_MAP[p];
   if (real) return String(real).replace(/\s*\(ЦДА[^)]*\)\s*$/, '');
   return (ci >= 0 && PROJ_COLS[ci]) ? PROJ_COLS[ci].name : ('проект ' + p);
@@ -371,17 +361,12 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
     return cdaByPid[k];
   }
 
-  // Карта plan_money_id → наименование.
-  // Для pid=17 фактические транзакции имеют пустое поле name — реальное название
-  // хранится в связанной записи plan_money. Карта нужна для isBezDogovora().
-  var pmNameMap = {};
   // Карта plan_money_id → plan_paid_date.
   // PLS-записи НДС создаются в Аспро по дате выставления счёта/акта, которая может
   // не совпадать с датой банковской транзакции. Для корректного isPastP используем
   // дату plan_money, а не дату самой PLS-записи.
   var pmDateMap = {};
   plans.forEach(function(item) {
-    if (item.name) pmNameMap[item.id] = item.name;
     if (item.plan_paid_date) pmDateMap[item.id] = item.plan_paid_date;
   });
 
@@ -434,17 +419,6 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
 
     var ci = colIdx(tx.project_id);
     if (ci < 0) return;
-    // pid=17: перераспределить по наименованию plan_money (tx.name всегда пусто для pid=17)
-    if (ci === RSKHB_COL) {
-      var pmNameTx = pmNameMap[tx.plan_money_id] || tx.name || tx.description || tx.comment || '';
-      if (isBezDogovora(pmNameTx)) ci = BEZDOG_COL;
-    }
-    // Прочие проекты: расходные транзакции с «Лифты»
-    // в описании или наименовании plan_money → «Проекты без договора»
-    if (ci === PROJ_COLS.length - 1) {
-      var prochNameTx = tx.description || tx.name || tx.comment || pmNameMap[tx.plan_money_id] || '';
-      if (isBezDogovora(prochNameTx)) ci = BEZDOG_COL;
-    }
 
     // Все не-доходные категории = расход по проекту (аналогично plan_money, где ВСЕ type=40
     // попадают в costP без фильтра по isProdExpense).
@@ -486,16 +460,6 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
     if (EXCL_PIDS[p.project_id]) return;
     var ci = colIdx(p.project_id);
     if (ci < 0) return;
-    // pid=17: перераспределить по наименованию plan_money
-    if (ci === RSKHB_COL) {
-      var pmNamePls = pmNameMap[p.plan_money_id] || p.name || p.description || '';
-      if (isBezDogovora(pmNamePls)) ci = BEZDOG_COL;
-    }
-    // Прочие проекты: PLS с «Лифты» → «Проекты без договора»
-    if (ci === PROJ_COLS.length - 1) {
-      var prochNamePls = p.description || p.name || pmNameMap[p.plan_money_id] || '';
-      if (isBezDogovora(prochNamePls)) ci = BEZDOG_COL;
-    }
     // isPastP: используем дату plan_money (когда признан доход/расход), а не дату PLS.
     // PLS-записи в Аспро могут быть созданы позже (например, при выставлении акта),
     // тогда как сам доход уже проведён в прошлом периоде. Без этой коррекции
@@ -557,8 +521,6 @@ function aggregate(plans, txns, plsItems, catMap, endDate) {
 
     var ci = colIdx(item.project_id);
     if (ci < 0) return;
-    // pid=17: перераспределить по наименованию плановой заявки
-    if (ci === RSKHB_COL && isBezDogovora(item.name || item.description || '')) ci = BEZDOG_COL;
 
     if (item.type === 30) {                         // доходы
       var rvr = planRevVatRate();
@@ -2500,6 +2462,36 @@ function calcIpTtBalance(endDate) {
   });
   return b;
 }
+// Остатки ДС на дату по счетам и правилам виджета «Бюджет» (sources/budget/api/widget.html):
+// ВСИП (VSIP_ACC_IDS), ТТ (TT_ACC_IDS), «ВСИП Прочие» (счета 211/212); плюс fixed_balance счетов.
+function calcCashBal(endDate) {
+  var OTH = {211: 1, 212: 1};
+  var bV = 0, bO = 0, bT = 0;
+  _txns.forEach(function (tx) {
+    var dt = tx.date || '';
+    if (!dt || dt > endDate) return;
+    var aid = +tx.org_account_id, d = (parseFloat(tx.income) || 0) - (parseFloat(tx.outcome) || 0);
+    if (VSIP_ACC_IDS[aid] || OTH[aid]) {
+      bV += d;
+      if (OTH[aid]) bO += d;
+    } else if (TT_ACC_IDS[aid]) {
+      bT += d;
+    }
+  });
+  (_bankAccounts || []).forEach(function (ba) {
+    var fb = parseFloat(ba.fixed_balance) || 0, fbd = ba.fixed_balance_date || '';
+    if (!fb || !fbd || fbd > endDate) return;
+    var baid = +ba.id;
+    if (VSIP_ACC_IDS[baid] || OTH[baid]) {
+      bV += fb;
+      if (OTH[baid]) bO += fb;
+    } else if (TT_ACC_IDS[baid]) {
+      bT += fb;
+    }
+  });
+  var vsipBank = bV - bO, vsipOth = bO, tt = bT;
+  return { vsipBank: vsipBank, tt: tt, bankTotal: vsipBank + tt, vsipOth: vsipOth, total: vsipBank + tt + vsipOth };
+}
 
 // ── Экспорт в PDF: отчёт открывается в отдельном окне с заголовком «Отчет по бюджету за <месяц> <год>»
 //    (имя PDF-файла по умолчанию = заголовок окна), фоны и цветные полосы печатаются.
@@ -2560,6 +2552,7 @@ function renderContracts(C, endDate, opts) {
   var chpP = C.chpP || 0, chpF = C.chpF || 0;
   var restP = npP - chpP, restF = npF - chpF;
   var ipTt = C.ipttBal || 0, restV = restF - ipTt;   // ВСИП = остаток − (ИП + ТТ)
+  var cash = calcCashBal(endDate);   // остатки ДС на дату — как в виджете «Бюджет»
 
   var h = '';
   // ── Заголовок + резюме ───────────────────────────────────────────────────
@@ -2576,6 +2569,13 @@ function renderContracts(C, endDate, opts) {
       + '<div class="c-card-l">' + lines.join('<br>') + '</div></div>';
   }
   h += '<div class="c-cards">'
+    + card('Остатки ДС на ' + dStr, f1(cash.bankTotal), [
+        'ВСИП Банки ' + f1(cash.vsipBank),
+        'ТТ Банки ' + f1(cash.tt),
+        'Итого Банки ' + f1(cash.bankTotal),
+        'ВСИП Прочие ' + f1(cash.vsipOth),
+        'ВСИП Итого ' + f1(cash.total)
+      ], cash.bankTotal < 0 ? RD : TX)
     + card('Выручка', f1(revF), ['план ' + f1(revP) + ' · исполнено ' + pct(revF, revP), 'к получению ' + f1(revP - revF)])
     + card('Наценка', f1(mkF), ['план ' + f1(mkP) + ' · маржа ' + pct1(mkF, revF) + ' (план ' + pct1(mkP, revP) + ')', 'ожидается ' + f1(mkP - mkF)])
     + card('Прибыль до налога', f1(profF), ['план ' + f1(profP), 'ожидается ' + f1(profP - profF)], profF < 0 ? RD : TX)
@@ -2863,10 +2863,7 @@ function bigEvents(endDate) {
       L.inc += inc; L.out += out;
       return;
     }
-    // Наименование для разделения pid=17 («Прочие РСХБ» / «Проекты без договора») — как в aggregate()
-    var hint = (+t.project_id === 17 ? (pmName[+t.plan_money_id] || t.name || t.description || t.comment || '')
-                                     : (t.description || t.name || t.comment || pmName[+t.plan_money_id] || ''));
-    var lbl = projColLabel(t.project_id, hint);
+    var lbl = projColLabel(t.project_id);
     if (inc) incByP[lbl] = (incByP[lbl] || 0) + inc;
     if (out > BIG_EVENT) pays.push({ pid: +t.project_id, lbl: lbl, cn: cn, v: out });
   });
