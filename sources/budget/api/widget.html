@@ -3106,14 +3106,16 @@
       //   Σ(материальные транзакции тек. месяца × 22/122) − Σ(фактический НДС из PLS 3144 по этим транзакциям)
       // Не включаются: внебюджетные транзакции (plan_money на счёте Внебюджетный лимит, org_account_id=150)
       //                и транзакции Проекта СМ (project_id=28) — для него отдельная строка «НДС от Проекта СМ».
-      // Привязка PLS → транзакция: plan_money_id + дата (reference_id PLS НЕ равен id транзакции).
-      // Если у транзакции/PLS plan_money_id = 0 — запасной ключ: проект + дата.
+      // Привязка PLS → транзакция: reference_id (номер документа = tx.reference_id, НЕ tx.id) или
+      // fin_transaction_id (= tx.id). Запасной ключ plan_money_id+дата / проект+дата — только когда
+      // ссылки на документ нет: иначе PLS другой транзакции того же проекта и даты (например, СМР
+      // с plan_money_id=0 рядом с материалом с plan_money_id=0) засчитывается материалам.
       var _matVatDiff = (function() {
         var _curYM = yr * 100 + mo;
         function _ym(d) { return parseInt(d.slice(0,4)) * 100 + parseInt(d.slice(5,7)); }
         function _key(pmId, pid, dt) { return (+pmId > 0) ? ('pm' + pmId + ':' + dt) : ('pr' + pid + ':' + dt); }
-        // Шаг 1: материальные расходы тек. месяца → расчётный НДС и множество ключей
-        var _calcVat = 0, _keys = {};
+        // Шаг 1: материальные расходы тек. месяца → расчётный НДС, ключи и ссылки на документы
+        var _calcVat = 0, _keys = {}, _matTx = {}, _matRef = {};
         txns.forEach(function(tx) {
           var dt = tx.date || '';
           if (dt.length < 10 || _ym(dt) !== _curYM) return;
@@ -3126,8 +3128,16 @@
           if (+tx.plan_money_id > 0 && _ebPmIds[tx.plan_money_id]) return;  // внебюджетные транзакции
           _calcVat += expAmt * 22 / 122;
           _keys[_key(tx.plan_money_id, tx.project_id, dt)] = 1;
+          if (+tx.id > 0) _matTx[+tx.id] = 1;
+          if (+tx.reference_id > 0) _matRef[+tx.reference_id] = 1;
         });
-        // Шаг 2: фактический НДС — PLS 3144 тек. месяца с тем же ключом (каждая PLS-запись учитывается один раз)
+        // Все транзакции по ссылкам — чтобы отличить PLS другой транзакции (не материал) от «ссылка неизвестна»
+        var _knownTx = {}, _knownRef = {};
+        txns.forEach(function(tx) {
+          if (+tx.id > 0) _knownTx[+tx.id] = 1;
+          if (+tx.reference_id > 0) _knownRef[+tx.reference_id] = 1;
+        });
+        // Шаг 2: фактический НДС — PLS 3144 тек. месяца, привязанные к материальным транзакциям
         var _factVat = 0;
         (plsItems || []).forEach(function(p) {
           if (p.category_id !== 3144) return;
@@ -3136,7 +3146,11 @@
           var dt = p.date || '';
           if (dt.length < 10 || _ym(dt) !== _curYM) return;
           if (today && dt > today) return;
-          if (!_keys[_key(p.plan_money_id, p.project_id, dt)]) return;
+          var fid = +p.fin_transaction_id || 0, ref = +p.reference_id || 0;
+          if ((fid && _knownTx[fid]) || (ref && _knownRef[ref])) {
+            // PLS привязана к конкретной транзакции — берём, только если это материал
+            if (!((fid && _matTx[fid]) || (ref && _matRef[ref]))) return;
+          } else if (!_keys[_key(p.plan_money_id, p.project_id, dt)]) return;
           _factVat += (parseFloat(p.outcome) || 0) - (parseFloat(p.income) || 0);
         });
         return Math.round(_calcVat - _factVat);
