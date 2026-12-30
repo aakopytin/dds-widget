@@ -1649,6 +1649,22 @@
         progVatOutByProjByType[pn][s] += ((vf.dal.vatOutPlanByProjByType[pn] || {})[s] || 0);
       });
     });
+    // Полный (не уменьшенный фактом) плановый НДС по проектам и субтипам — для эффективной ставки
+    // строки «Прочие». progVatOutByProjByType для текущего месяца = max(0, план − факт): если ставку
+    // считать от него, то после оплаты части возвратов ставка падает (остаток плана НДС / полный план),
+    // и НДС-прогноз по оставшимся возвратам занижается (напр. «Большое Болдино» 29.12: −892 тыс.).
+    var planVatOutByProjByType = {};
+    ['data', 'dal'].forEach(function(part) {
+      ((part === 'data' ? vf.data : [vf.dal]) || []).forEach(function(c) {
+        if (!c || c.isPast) return;
+        Object.keys(c.vatOutPlanByProjByType || {}).forEach(function(pn) {
+          if (!planVatOutByProjByType[pn]) planVatOutByProjByType[pn] = zeroByType();
+          SUBTYPES.forEach(function(s) {
+            planVatOutByProjByType[pn][s] += ((c.vatOutPlanByProjByType[pn] || {})[s] || 0);
+          });
+        });
+      });
+    });
 
     // ── Остаток по проекту (совпадает с основной таблицей) ──
     function projOst2(p, type) {
@@ -1791,7 +1807,7 @@
           // по ним прежняя ставка (НДС плана «Прочие» / план «Прочие», не выше 22/122; по умолчанию proj_other или 22/122).
           var planOth    = ((pm[p] && pm[p].bePlanByType) ? (pm[p].bePlanByType['other'] || 0) : 0)
                          + ((pm[p] && pm[p].beEbByType) ? (pm[p].beEbByType['other'] || 0) : 0);   // НДС плана vatPlanOth включает внебюджет
-          var vatPlanOth = ((progVatOutByProjByType[p] || {})['other'] || 0);
+          var vatPlanOth = ((planVatOutByProjByType[p] || {})['other'] || 0);   // полный план НДС (не уменьшенный фактом)
           var rateOth    = (planOth > 0 && vatPlanOth > 0) ? Math.min(vatPlanOth / planOth, 22/122) : ((vf.effRates && vf.effRates['proj_other']) || 22/122);
           stVatPr = Math.round(projRetOst2(p) * rateOth);
         }
@@ -1899,7 +1915,7 @@
         } else if (s === 'other') {
           var planOth    = ((pm[p] && pm[p].bePlanByType) ? (pm[p].bePlanByType['other'] || 0) : 0)
                          + ((pm[p] && pm[p].beEbByType) ? (pm[p].beEbByType['other'] || 0) : 0);   // НДС плана vatPlanOth включает внебюджет
-          var vatPlanOth = ((progVatOutByProjByType[p] || {})['other'] || 0);
+          var vatPlanOth = ((planVatOutByProjByType[p] || {})['other'] || 0);   // полный план НДС (не уменьшенный фактом)
           var rateOth    = (planOth > 0 && vatPlanOth > 0) ? Math.min(vatPlanOth / planOth, 22/122) : ((vf.effRates && vf.effRates['proj_other']) || 22/122);
           v += Math.round(projRetOst2(p) * rateOth);
         }
@@ -2066,11 +2082,15 @@
     var grandNet  = totNet  + totVatDiff + retDiff - smrDiff - smDiff - trDiff;  // разницы идут в «Без НДС»
     var totSign   = grandAmt >= 0 ? '- ' : '+ ';
     var totColor  = grandAmt >= 0 ? '#dc2626' : '#15803d';
+    // Знак каждой колонки — по её собственной сумме (крупный будущий ВБ-доход может перевесить «Сумму»,
+    // и тогда общий знак делал «Без НДС» противоположным фактическому движению резерва).
+    var netSign   = grandNet >= 0 ? '- ' : '+ ';
+    var vatSign   = totVat   >= 0 ? '- ' : '+ ';
     var totalRow  = '<tr style="background:#f3f4f6;font-weight:600">'
       + '<td colspan="3" style="padding:2px 8px;font-size:10px;color:#374151;text-align:right">Итого</td>'
       + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:' + totColor + '">' + totSign + fmtFull(Math.abs(grandAmt)) + '</td>'
-      + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:#374151">' + totSign + fmtFull(Math.abs(grandNet)) + '</td>'
-      + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:#6b7280">' + totSign + fmtFull(Math.abs(totVat)) + '</td>'
+      + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:#374151">' + netSign + fmtFull(Math.abs(grandNet)) + '</td>'
+      + '<td style="padding:2px 8px;font-size:10px;text-align:right;color:#6b7280">' + vatSign + fmtFull(Math.abs(totVat)) + '</td>'
       + '</tr>';
 
     // Разница в плановом НДС от материалов: Σ(материалы тек. месяца × 22/122) − фактический НДС (PLS 3144).
@@ -2924,6 +2944,17 @@
       // (план по месяцам, сводная/резерв, НДС-прогноз). Раньше отсекались по месяц отчёта включительно —
       // из-за этого будущие внебюджетные поступления (например, возврат аванса в январе) не попадали в отчёт.
       var _curYMeb = yr * 100 + mo;
+      // База «конец прошлого месяца»: внебюджет учитывается только по месяц базы включительно.
+      // Иначе в резерве базы уже сидят будущие ВБ (дек/янв), а блок «Внебюджетный лимит» перечисляет их
+      // как движение резерва за отчётный месяц → сверка «Итого блока = Δ резерва» расходится на эффект
+      // этих будущих ВБ в базе (24.12.2026: ~495,7 тыс. ₽).
+      if (prevOnly) {
+        planItems = planItems.filter(function(i) {
+          if (i.org_account_id !== 150) return true;
+          var d = i.plan_paid_date || '';
+          return (parseInt(d.slice(0, 4)) * 100 + parseInt(d.slice(5, 7))) <= _curYMeb;
+        });
+      }
       // Плановые строки на дату отчёта (те же правила, что в Бюджет2 / «Исполнении договоров»):
       // «Перенос± ММ.ГГГГ» / «КБ± ММ.ГГГГ» — только в отчётах на месяц решения ММ.ГГГГ и позже.
       // (Отбор по дате создания строки не применяется: при переносе бюджета между строками уменьшение старой
