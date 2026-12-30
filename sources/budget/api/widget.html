@@ -895,12 +895,25 @@
         if (isI) d.hI_eb += val;
         if (isE) d.hE_eb += val;
       }
+      // План по месяцам (колонки Янв'27…): внебюджетные платежи будущих месяцев — вместе с бюджетным лимитом
+      nextMonths.forEach(function(nm, idx) {
+        var nmYM = nm.year * 100 + nm.month, itemYM = iy * 100 + im;
+        var match = idx < 5 ? (iy === nm.year && im === nm.month) : (itemYM >= nmYM);
+        if (match) {
+          if (isI) d.plan_i[idx] += val;
+          if (isE) d.plan_e[idx] += val;
+        }
+      });
       // Разбивка внебюджета по подкатегориям для внепроектных расходов (project 35)
       if (item.project_id === 35 && isE) {
         var obpEb35 = epBrkPlan[epSubcat(catNameEb)];
         if (obpEb35) {
           if (iy > curYear || (iy === curYear && im >= curMonth)) obpEb35.be_eb += val;
           if (iy === curYear && im === curMonth) obpEb35.hE_eb += val;
+          nextMonths.forEach(function(nm, idx) {
+            var nmYM = nm.year * 100 + nm.month, itemYM = iy * 100 + im;
+            if (idx < 5 ? (iy === nm.year && im === nm.month) : (itemYM >= nmYM)) obpEb35.plan_e[idx] += val;
+          });
         }
       }
       // Разбивка внебюджета по подкатегориям для офисных проектов
@@ -909,6 +922,10 @@
         if (offBrkPlan[subEb]) {
           if (iy > curYear || (iy === curYear && im >= curMonth)) offBrkPlan[subEb].be_eb += val;
           if (iy === curYear && im === curMonth) offBrkPlan[subEb].hE_eb += val;
+          nextMonths.forEach(function(nm, idx) {
+            var nmYM = nm.year * 100 + nm.month, itemYM = iy * 100 + im;
+            if (idx < 5 ? (iy === nm.year && im === nm.month) : (itemYM >= nmYM)) offBrkPlan[subEb].plan_e[idx] += val;
+          });
         }
       }
     });
@@ -1309,10 +1326,21 @@
           var _st5b = expSubType(catName);
           tgt.vatOutPlanByProjByType[pn5b][_st5b] = (tgt.vatOutPlanByProjByType[pn5b][_st5b] || 0) + vo5b;
         }
-      } else if (paidPmIds[item.id]) {  // доходы (type=30) — только фактически полученные
-        // Сумма = фактически полученное (из транзакций), не плановое total
-        // НДС не начисляем расчётно: берётся из PLS cat=3147 (шаг 4a)
-        tgt.incPlan += paidPmAmts[item.id] || 0;
+      } else if (item.type === 30) {  // доходы (внебюджетный лимит): план будущих месяцев + факт оплаченных
+        // Оплаченная позиция — сумма фактически полученного (из транзакций); НДС по ней берётся из PLS cat=3147 (шаг 4а)
+        // Неоплаченная (в т.ч. будущие месяцы) — плановая сумма и плановый НДС 22/122, как у бюджетного лимита (шаг 5)
+        if (paidPmIds[item.id]) {
+          tgt.incPlan += paidPmAmts[item.id] || 0;
+        } else {
+          tgt.incPlan += val;
+          var zeroIncCats5b = {'Прочий доход':1,'Проценты к получению':1,'Получение займов':1,
+                               'Налог - НДС':1,'Налоги - НДС':1};
+          if (!zeroIncCats5b[catName]) {
+            var vi5b = Math.round(val * 22 / 122);
+            tgt.vatInPlan += vi5b;
+            tgt.vatInPlanByProj[pn5b] = (tgt.vatInPlanByProj[pn5b] || 0) + vi5b;
+          }
+        }
       }
     });
 
@@ -1705,6 +1733,23 @@
         + tdR(fk2(vatFa), ';background:#eff6ff')
         + '</tr>';
     });
+    // Внепроектные доходы (проект 35: бюджет + внебюджет, вкл. будущие месяцы) — строка как у проектов.
+    // НДС — плановый из колонок прогноза: 22/122, кроме категорий без НДС
+    // («Прочий доход», «Проценты к получению» и пр.); для ВБ-доходов будущих месяцев начисляет шаг 5b.
+    (function() {
+      var pEP = 'Внепроектные расходы';
+      var ost   = projOst2(pEP, 'inc');
+      var vatFa = factVatInByProj[pEP] || 0;
+      var vatPr = Math.round(progVatInByProj[pEP] || 0);
+      if (!ost && !vatPr && !vatFa) return;
+      totIncOst2 += ost; totIncVatProg2 += vatPr; totIncVatFact2 += vatFa;
+      incRows += '<tr>'
+        + tdL('Внепроектные доходы') + tdL('')
+        + tdR(fk2(ost))
+        + tdR(fk2(vatPr), ';color:#15803d')
+        + tdR(fk2(vatFa), ';background:#eff6ff')
+        + '</tr>';
+    })();
     rows2 += '<tr style="background:#f0fdf4"><td colspan="5" style="padding:2px 7px;font-size:10px;font-weight:700;color:#166534;border-bottom:1px solid #bbf7d0;letter-spacing:0.05em">ДОХОДЫ</td></tr>';
     rows2 += incRows;
     rows2 += '<tr style="background:#f0fdf4">'
@@ -2875,14 +2920,10 @@
       var planItems    = _planItems;
       _pmLoanCat = {};
       planItems.forEach(function(i) { if (LOAN_CATS[catMap[i.category_id] || '']) _pmLoanCat[i.id] = i.category_id; });
-      // Внебюджетный лимит (счёт 150): учитываются только плановые платежи по месяц отчёта включительно;
-      // внебюджетные платежи следующих месяцев в отчёт не входят (прошлые месяцы отсекаются в расчётах ниже).
+      // Внебюджетный лимит (счёт 150): плановые платежи будущих месяцев тоже учитываются
+      // (план по месяцам, сводная/резерв, НДС-прогноз). Раньше отсекались по месяц отчёта включительно —
+      // из-за этого будущие внебюджетные поступления (например, возврат аванса в январе) не попадали в отчёт.
       var _curYMeb = yr * 100 + mo;
-      planItems = planItems.filter(function(i) {
-        if (i.org_account_id !== 150) return true;
-        var d = i.plan_paid_date || '';
-        return (parseInt(d.slice(0, 4)) * 100 + parseInt(d.slice(5, 7))) <= _curYMeb;
-      });
       // Плановые строки на дату отчёта (те же правила, что в Бюджет2 / «Исполнении договоров»):
       // «Перенос± ММ.ГГГГ» / «КБ± ММ.ГГГГ» — только в отчётах на месяц решения ММ.ГГГГ и позже.
       // (Отбор по дате создания строки не применяется: при переносе бюджета между строками уменьшение старой
